@@ -43,9 +43,9 @@ const PUSHER = { hx: 1.6, hz: 1.2, h: 2 };
 
 // ---------- Physics / game constants ----------
 const R = 0.6, SPEED = 8, JUMP_V = 9, GRAVITY = 25, DIVE_V = 13;
-const BOUNCE_V = 17, BOUNCE_FWD = 13;          // bounce pad launch
-const TILE_SHAKE = 700, TILE_GONE = 3500;      // ms
-const TICK = 1000 / 30, ROUND_TIME = 180, MIN_PLAYERS = 3; // set MIN_PLAYERS to 2+ for real games
+const BOUNCE_V = 17, BOUNCE_FWD = 13;
+const TILE_SHAKE = 700, TILE_GONE = 3500;
+const TICK = 1000 / 30, ROUND_TIME = 180, MIN_PLAYERS = 2; // use 1 to test alone
 const T0 = Date.now();
 
 const QUESTION_BANK = [
@@ -60,6 +60,7 @@ const QUESTION_BANK = [
   { q: 'What has one eye but cannot see?', options: ['Pirate', 'Storm', 'Needle'], answer: 2 },
   { q: 'What runs but never walks?', options: ['Water', 'Clock', 'Wind'], answer: 0 },
 ];
+
 // ---------- State ----------
 let phase = 'lobby'; // lobby | playing | results
 let players = {};
@@ -133,10 +134,18 @@ function spawn(p, i) {
   p.stunUntil = 0; p.hitUntil = 0; p.spectating = false;
 }
 
-function knock(p, now, vx, vy, vz, ms) {
+// 🔊 Sound events. Public sounds are heard by nearby players; onlyMe sounds go to one player.
+function sfx(p, type, onlyMe = false) {
+  const e = { type, id: p.id, x: +p.x.toFixed(1), z: +p.z.toFixed(1) };
+  if (onlyMe) io.to(p.id).emit('sfx', e);
+  else io.emit('sfx', e);
+}
+
+function knock(p, now, vx, vy, vz, ms, sound = 'hit') {
   p.vx = vx; p.vy = vy; p.vz = vz;
   p.stunUntil = now + ms; p.hitUntil = now + 400;
   p.anim = 'tumble'; p.grounded = false; p.launched = false;
+  if (sound) sfx(p, sound);
 }
 
 function startRound() {
@@ -162,7 +171,6 @@ function stepPlayer(p, now, t, dt) {
   const stunned = now < p.stunUntil;
   const inp = p.input;
 
-  // forward = +z, left = +x (camera looks down +z)
   let mx = (inp.left ? 1 : 0) - (inp.right ? 1 : 0);
   let mz = (inp.forward ? 1 : 0) - (inp.back ? 1 : 0);
   const len = Math.hypot(mx, mz);
@@ -171,7 +179,6 @@ function stepPlayer(p, now, t, dt) {
   if (!stunned) {
     if (p.anim === 'tumble' || p.anim === 'dive') p.anim = 'idle';
     if (p.launched) {
-      // Flying from a bounce pad: keep forward speed, allow light side steering
       p.vx += (mx * SPEED - p.vx) * Math.min(1, 2 * dt);
     } else {
       const k = Math.min(1, (p.grounded ? 12 : 4) * dt);
@@ -182,9 +189,11 @@ function stepPlayer(p, now, t, dt) {
 
     if (inp.jump && p.grounded) {
       p.vy = JUMP_V; p.grounded = false;
+      sfx(p, 'jump');
     } else if (inp.dive && p.grounded && len) {
       p.vx = Math.sin(p.facing) * DIVE_V; p.vz = Math.cos(p.facing) * DIVE_V;
       p.vy = 4; p.grounded = false; p.stunUntil = now + 650; p.anim = 'dive';
+      sfx(p, 'dive');
     }
   } else if (p.grounded) {
     const f = Math.max(0, 1 - 4 * dt);
@@ -208,6 +217,7 @@ function stepPlayer(p, now, t, dt) {
     if (surf.type === 'tile' && tiles[surf.i].s === 0) {
       tiles[surf.i].s = 1;
       tiles[surf.i].until = now + TILE_SHAKE;
+      sfx(p, 'crack');
     }
     // Rotating discs carry the player around their center
     if (surf.type === 'disc') {
@@ -223,6 +233,7 @@ function stepPlayer(p, now, t, dt) {
         p.vy = BOUNCE_V;
         p.vz = Math.max(p.vz, BOUNCE_FWD);
         p.grounded = false; p.launched = true;
+        sfx(p, 'boing');
       }
     }
     // Zone checkpoints
@@ -230,7 +241,8 @@ function stepPlayer(p, now, t, dt) {
       if (p.z >= cp && cp > p.checkpointZ) p.checkpointZ = cp;
   }
 
-  if (p.y < -20) { // fell in a pit: respawn at checkpoint
+  if (p.y < -20) { // fell in a pit: splash, then respawn at checkpoint
+    sfx(p, 'splash');
     p.x = (Math.random() - 0.5) * 8; p.y = 3; p.z = p.checkpointZ;
     p.vx = p.vy = p.vz = 0; p.stunUntil = now + 500; p.anim = 'idle'; p.launched = false;
   }
@@ -273,9 +285,9 @@ function stepPlayer(p, now, t, dt) {
       const hx = H.len * Math.sin(th), hy = H.pivotY - H.len * Math.cos(th);
       const dx = p.x - hx, dy = p.y + 0.9 - hy, dz = p.z - h.z;
       if (Math.hypot(dx, dy, dz) < H.r + R) {
-        const omega = H.amp * h.speed * Math.cos(ang); // swing direction
+        const omega = H.amp * h.speed * Math.cos(ang);
         const dir = Math.abs(omega) > 0.2 ? Math.sign(omega) : (Math.sign(dx) || 1);
-        knock(p, now, dir * 18, 9, dz * 2, 1000);
+        knock(p, now, dir * 18, 9, dz * 2, 1000, 'thwack');
       }
     }
   }
@@ -288,9 +300,13 @@ function stepPlayer(p, now, t, dt) {
       if (reveals[p.team][p.gateIndex] === undefined) {
         reveals[p.team][p.gateIndex] = g.answer; // team reveal
         scores[p.team] += 2;
+        // Ding for teammates: the door just turned green for them
+        for (const q of Object.values(players))
+          if (q.team === p.team && q.id !== p.id) io.to(q.id).emit('sfx', { type: 'reveal', id: q.id });
       }
       p.gateIndex++;
       p.checkpointZ = Math.max(p.checkpointZ, g.z + 3);
+      sfx(p, 'correct', true);
     } else {
       p.z = g.z - R - 0.05;
       knock(p, now, p.vx * 0.3, 5, -12, 1000);
@@ -300,6 +316,7 @@ function stepPlayer(p, now, t, dt) {
     p.finished = true;
     finishOrder.push(p.id);
     scores[p.team] += Math.max(1, 10 - (finishOrder.length - 1) * 2);
+    sfx(p, 'finish', true);
   }
 }
 
@@ -365,7 +382,7 @@ setInterval(() => {
 
   io.emit('state', {
     t, phase, winner, scores, reveals,
-    tiles: tiles.map(tl => tl.s).join(''), // e.g. "0001200..."
+    tiles: tiles.map(tl => tl.s).join(''),
     timeLeft: phase === 'playing' ? Math.max(0, Math.ceil((roundEnd - now) / 1000)) : 0,
     players: Object.values(players).map(p => ({
       id: p.id, name: p.name, team: p.team,
