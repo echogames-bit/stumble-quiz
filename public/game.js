@@ -74,7 +74,7 @@ function makeLabel(text, w, h, bg = '#ffffff') {
     new THREE.PlaneGeometry(w, h),
     new THREE.MeshBasicMaterial({ map: textTexture(text, bg, '#222', 1024, Math.round(1024 * h / w)) })
   );
-  m.rotation.y = Math.PI; // face players (they look down +z)
+  m.rotation.y = Math.PI;
   scene.add(m);
   return m;
 }
@@ -95,7 +95,7 @@ function buildCourse() {
   water.position.set(0, -18, course.finishZ / 2);
   scene.add(water);
 
-  // Solid floor sections (gaps between them are pits)
+  // Solid floor sections
   let stripe = 0;
   for (const [a, b] of course.floors) {
     for (let z = a; z < b; z += 10) {
@@ -150,13 +150,12 @@ function buildCourse() {
   // Sliding pushers
   course.pushers.forEach(pu => pushers.push({ m: box(3.2, 2, 2.4, 0x7d3cff, 0, 1, pu.z), pu }));
 
-  // 🔨 Pendulum hammers
+  // Pendulum hammers
   const H = course.hammer;
   course.hammers.forEach(h => {
     box(1, H.pivotY + 1, 1, 0x444444, -hw - 1, (H.pivotY + 1) / 2, h.z);
     box(1, H.pivotY + 1, 1, 0x444444, hw + 1, (H.pivotY + 1) / 2, h.z);
     box(W + 3, 0.8, 0.8, 0x444444, 0, H.pivotY + 0.6, h.z);
-
     const pivot = new THREE.Group();
     pivot.position.set(0, H.pivotY, h.z);
     const arm = new THREE.Mesh(new THREE.BoxGeometry(0.3, H.len, 0.3), mat(0x999999));
@@ -175,7 +174,7 @@ function buildCourse() {
     hammers.push({ pivot, h });
   });
 
-  // 🟦 Disappearing tiles
+  // Disappearing tiles
   const T = course.tiles;
   for (let r = 0; r < T.rows; r++) {
     for (let c = 0; c < T.cols; c++) {
@@ -186,7 +185,7 @@ function buildCourse() {
     }
   }
 
-  // 🟢 Rotating platforms
+  // Rotating platforms
   course.discs.forEach(d => {
     const g = new THREE.Group();
     g.position.set(d.x, 0, d.z);
@@ -204,26 +203,26 @@ function buildCourse() {
     discs.push({ g, d });
   });
 
-  // ⬆️ Bounce pads
+  // Bounce pads
   course.pads.forEach(pad => {
     const m = box(W, 0.3, pad.depth, 0x39ff14, 0, -0.1, pad.z);
-    for (let x = -hw + 2.5; x < hw; x += 5) box(1.2, 0.32, 1.2, 0x1a8f00, x, -0.1, pad.z); // spring markers
+    for (let x = -hw + 2.5; x < hw; x += 5) box(1.2, 0.32, 1.2, 0x1a8f00, x, -0.1, pad.z);
     makeLabel('▲ BOING ▲', 8, 1.6, '#39ff14').position.set(0, 4.5, pad.z);
     pads.push({ m, pad, squash: 0 });
   });
-  
-  // 🏊 Swimming pool
+
+  // Swimming pool
   if (course.pool) {
     const P = course.pool, len = P.z1 - P.z0, mid = (P.z0 + P.z1) / 2;
-    box(W, 0.6, len, 0x1c6fd1, 0, -3.3, mid);            // pool bottom
-    box(1, 3.6, len, 0xffffff, -hw - 0.5, -1.3, mid);    // side walls
+    box(W, 0.6, len, 0x1c6fd1, 0, -3.3, mid);
+    box(1, 3.6, len, 0xffffff, -hw - 0.5, -1.3, mid);
     box(1, 3.6, len, 0xffffff, hw + 0.5, -1.3, mid);
-    const water = new THREE.Mesh(
+    const poolWater = new THREE.Mesh(
       new THREE.BoxGeometry(W, 2.8, len),
       new THREE.MeshStandardMaterial({ color: 0x3fb4ff, transparent: true, opacity: 0.55 })
     );
-    water.position.set(0, -1.6, mid); // water surface at y = -0.2
-    scene.add(water);
+    poolWater.position.set(0, -1.6, mid);
+    scene.add(poolWater);
     for (let k = 0; k < P.waveCount; k++) {
       const w = box(W, 0.8, 1.6, 0xe8f8ff, 0, 0, P.z1);
       w.material.transparent = true;
@@ -260,7 +259,7 @@ function makeBean(team, name) {
   tag.position.y = 2.4;
   group.add(tag);
 
-    // Punch glove
+  // Punch glove
   const fist = new THREE.Mesh(new THREE.SphereGeometry(0.28, 12, 12), mat(0xffffff));
   fist.position.set(0.45, 0, 0.4);
   fist.visible = false;
@@ -287,10 +286,10 @@ function syncAvatars() {
     let a = avatars.get(p.id);
     if (!a) { a = makeBean(p.team, p.name); avatars.set(p.id, a); a.group.position.set(p.x, p.y, p.z); }
     a.target.set(p.x, p.y, p.z);
-    if (a.group.position.distanceTo(a.target) > 8) a.group.position.copy(a.target); // respawn snap
+    if (a.group.position.distanceTo(a.target) > 8) a.group.position.copy(a.target);
     a.f = p.f;
     a.anim = p.anim;
-        a.punch = p.pu;
+    a.punch = p.pu;
     a.sh = p.sh;
     a.group.visible = state.phase !== 'lobby' && !p.spectating;
   }
@@ -300,11 +299,14 @@ function syncAvatars() {
 // ---------- Lobby ----------
 $('join').onclick = () => {
   socket.emit('join', $('name').value.trim() || 'Player');
+  socket.emit('chooseSkill', mySkill);
   $('join').style.display = 'none';
   $('name').style.display = 'none';
   $('start').style.display = 'inline-block';
 };
 $('start').onclick = () => socket.emit('start');
+if ($('endRound')) $('endRound').onclick = () => { socket.emit('endRound'); $('endRound').blur(); };
+
 // ---------- Skills ----------
 const SKILL_INFO = {
   punch: { icon: '👊', name: 'Punch' },
@@ -329,14 +331,14 @@ document.querySelectorAll('#skillPick button').forEach(b => {
   };
 });
 highlightSkill();
-$('join').addEventListener('click', () => socket.emit('chooseSkill', mySkill));
 
-// Click/tap the round skill button to use the skill
-$('skillHud').addEventListener('pointerdown', e => {
-  e.preventDefault();
-  keys.skill = true; socket.emit('input', keys);
-  setTimeout(() => { keys.skill = false; socket.emit('input', keys); }, 120);
-});
+if ($('skillHud')) {
+  $('skillHud').addEventListener('pointerdown', e => {
+    e.preventDefault();
+    keys.skill = true; socket.emit('input', keys);
+    setTimeout(() => { keys.skill = false; socket.emit('input', keys); }, 120);
+  });
+}
 
 // ---------- Network ----------
 socket.on('welcome', d => { myId = d.id; if (!course) { course = d.course; buildCourse(); } });
@@ -348,46 +350,16 @@ socket.on('roundStart', d => {
     setLabel(gm.qSign, g.q, '#ffb400');
     g.options.forEach((opt, d2) => setLabel(gm.labels[d2], `${'ABC'[d2]}: ${opt}`, '#ffffff'));
   });
+  play('start');
 });
+
+let lastPhase = null;
 socket.on('state', s => {
   state = s;
   serverT = s.t;
   serverTAt = performance.now();
   syncAvatars();
   updateUI();
-});
-socket.on('wrong', () => {
-  $('flash').style.opacity = 0.5;
-  setTimeout(() => ($('flash').style.opacity = 0), 150);
-  play('wrong');
-});
-
-// ---------- Sound effects ----------
-addEventListener('pointerdown', unlockAudio);
-addEventListener('keydown', e => {
-  unlockAudio(); // browsers need a click or key press before playing sound
-  if (e.code === 'KeyM' && document.activeElement.tagName !== 'INPUT') {
-    const m = toggleMute();
-    $('help').textContent = m
-      ? '🔇 Sound off (press M to turn on)'
-      : 'WASD / Arrows = move · Space = jump · Shift = dive · M = mute';
-  }
-});
-
-// Sounds from the server. Other players' sounds get quieter with distance.
-socket.on('sfx', e => {
-  if (e.id === myId) return play(e.type);
-  const me = avatars.get(myId);
-  if (!me || !me.group.visible) return;
-  const d = Math.hypot(e.x - me.group.position.x, e.z - me.group.position.z);
-  if (d < 30) play(e.type, 0.6 * (1 - d / 30));
-});
-
-socket.on('roundStart', () => play('start'));
-
-// Win / lose jingle when the round ends
-let lastPhase = null;
-socket.on('state', s => {
   if (s.phase === 'results' && lastPhase === 'playing') {
     const me = s.players.find(p => p.id === myId);
     if (s.winner === 'tie') play('finish');
@@ -396,12 +368,26 @@ socket.on('state', s => {
   lastPhase = s.phase;
 });
 
+socket.on('wrong', () => {
+  $('flash').style.opacity = 0.5;
+  setTimeout(() => ($('flash').style.opacity = 0), 150);
+  play('wrong');
+});
+
+socket.on('sfx', e => {
+  if (e.id === myId) return play(e.type);
+  const me = avatars.get(myId);
+  if (!me || !me.group.visible) return;
+  const d = Math.hypot(e.x - me.group.position.x, e.z - me.group.position.z);
+  if (d < 30) play(e.type, 0.6 * (1 - d / 30));
+});
+
 // ---------- Input ----------
 const keys = { forward: false, back: false, left: false, right: false, jump: false, dive: false, skill: false };
 const keyMap = {
   KeyW: 'forward', ArrowUp: 'forward', KeyS: 'back', ArrowDown: 'back',
   KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right',
-    Space: 'jump', ShiftLeft: 'dive', ShiftRight: 'dive', KeyE: 'skill',
+  Space: 'jump', ShiftLeft: 'dive', ShiftRight: 'dive', KeyE: 'skill',
 };
 function setKey(e, val) {
   const k = keyMap[e.code];
@@ -412,6 +398,26 @@ function setKey(e, val) {
 addEventListener('keydown', e => setKey(e, true));
 addEventListener('keyup', e => setKey(e, false));
 
+function releaseAll() {
+  let changed = false;
+  for (const k in keys) if (keys[k]) { keys[k] = false; changed = true; }
+  if (changed) socket.emit('input', keys);
+}
+addEventListener('blur', releaseAll);
+document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
+
+// Sound unlock + mute
+addEventListener('pointerdown', unlockAudio);
+addEventListener('keydown', e => {
+  unlockAudio();
+  if (e.code === 'KeyM' && document.activeElement.tagName !== 'INPUT') {
+    const m = toggleMute();
+    $('help').textContent = m
+      ? '🔇 Sound off (press M to turn on)'
+      : 'WASD / Arrows = move · Space = jump · Shift = dive · E = skill · M = mute';
+  }
+});
+
 // ---------- UI ----------
 const escapeHtml = s => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -420,23 +426,26 @@ function updateUI() {
   $('red').textContent = `🔴 Red: ${state.scores.red}`;
   $('blue').textContent = `🔵 Blue: ${state.scores.blue}`;
   $('lobby').style.display = state.phase === 'lobby' || !me ? 'flex' : 'none';
-   $('players').innerHTML = state.players
+  if ($('endRound')) $('endRound').style.display = state.phase === 'playing' && me ? 'block' : 'none';
+  $('players').innerHTML = state.players
     .map(p => `<div style="color:${p.team === 'red' ? '#ff6b6b' : '#6b8cff'}">${(SKILL_INFO[p.skill] || {}).icon || ''} ${escapeHtml(p.name)}</div>`).join('');
 
-  // Skill button (bottom-left)
   const hud = $('skillHud');
-  if (state.phase === 'playing' && me && !me.spectating && !me.finished) {
-    const info = SKILL_INFO[me.skill] || SKILL_INFO.punch;
-    hud.style.display = 'flex';
-    hud.innerHTML = me.cd > 0
-      ? `${info.icon}<small>${me.cd.toFixed(1)}s</small>`
-      : `${info.icon}<small>Press E</small>`;
-    hud.classList.toggle('cooling', me.cd > 0);
-    if (lastCd > 0 && me.cd === 0) play('ready'); // ding when skill is ready again
-    lastCd = me.cd;
-  } else {
-    hud.style.display = 'none';
+  if (hud) {
+    if (state.phase === 'playing' && me && !me.spectating && !me.finished) {
+      const info = SKILL_INFO[me.skill] || SKILL_INFO.punch;
+      hud.style.display = 'flex';
+      hud.innerHTML = me.cd > 0
+        ? `${info.icon}<small>${me.cd.toFixed(1)}s</small>`
+        : `${info.icon}<small>Press E</small>`;
+      hud.classList.toggle('cooling', me.cd > 0);
+      if (lastCd > 0 && me.cd === 0) play('ready');
+      lastCd = me.cd;
+    } else {
+      hud.style.display = 'none';
+    }
   }
+
   const q = $('question');
   if (state.phase === 'playing') {
     $('status').textContent = `⏱ ${state.timeLeft}s`;
@@ -465,14 +474,14 @@ function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05), time = clock.elapsedTime;
 
-  // Obstacles follow server time so everyone sees the same positions
   const t = serverT + (performance.now() - serverTAt) / 1000;
   sweepers.forEach(({ g, s }) => (g.rotation.y = -t * s.speed));
   pushers.forEach(({ m, pu }) => (m.position.x = Math.sin(t * pu.speed) * pu.range));
   if (course) hammers.forEach(({ pivot, h }) =>
     (pivot.rotation.z = course.hammer.amp * Math.sin(t * h.speed + h.phase)));
   discs.forEach(({ g, d }) => (g.rotation.y = t * d.speed));
-    if (course && course.pool) {
+
+  if (course && course.pool) {
     const P = course.pool, len = P.z1 - P.z0;
     waves.forEach(({ m, k }) => {
       m.position.z = P.z1 - (((t * P.waveSpeed + k * P.waveGap) % len) + len) % len;
@@ -480,7 +489,6 @@ function animate() {
     });
   }
 
-  // Disappearing tiles: shake + red when triggered, hidden when gone
   if (state && state.tiles) {
     tileMeshes.forEach((tm, i) => {
       const s = state.tiles[i];
@@ -495,7 +503,6 @@ function animate() {
     });
   }
 
-  // Bounce pads squash when someone lands on them
   pads.forEach(pd => {
     for (const a of avatars.values()) {
       const p = a.group.position;
@@ -505,19 +512,19 @@ function animate() {
     pd.m.scale.y = 1 - 0.6 * pd.squash;
   });
 
-  // Characters: smooth interpolation + animations
   const k = 1 - Math.exp(-15 * dt);
   for (const a of avatars.values()) {
     a.group.position.lerp(a.target, k);
     a.group.rotation.y += wrap(a.f - a.group.rotation.y) * k;
     const inner = a.inner;
-        a.shield.visible = a.sh;
+
+    a.shield.visible = a.sh;
     if (a.sh) a.shield.rotation.y += dt * 2;
     const fistZ = a.punch ? 1.3 : 0.4;
     a.fist.position.z += (fistZ - a.fist.position.z) * Math.min(1, 25 * dt);
     a.fist.visible = a.punch || a.fist.position.z > 0.5;
 
-        if (a.anim === 'tumble') inner.rotation.x += dt * 14;
+    if (a.anim === 'tumble') inner.rotation.x += dt * 14;
     else {
       const tilt = a.anim === 'dive' ? 1.4 : a.anim === 'swim' ? 1.3 : 0;
       inner.rotation.x = wrap(inner.rotation.x);
@@ -528,14 +535,14 @@ function animate() {
       inner.position.y = 0.9 + Math.abs(Math.sin(time * 14)) * 0.2;
       inner.rotation.z = Math.sin(time * 14) * 0.12;
     } else if (a.anim === 'swim') {
-      inner.position.y = 0.5 + Math.sin(time * 5) * 0.08;  // bob on the water
-      inner.rotation.z = Math.sin(time * 8) * 0.3;         // paddling wobble
+      inner.position.y = 0.5 + Math.sin(time * 5) * 0.08;
+      inner.rotation.z = Math.sin(time * 8) * 0.3;
     } else {
       inner.position.y += ((a.anim === 'dive' ? 0.6 : 0.9) - inner.position.y) * k;
       inner.rotation.z *= 1 - k;
     }
+  }
 
-  // Chase camera
   const me = avatars.get(myId);
   let lookX = 0, lookY = 0, lookZ = 12;
   if (me && me.group.visible) {
