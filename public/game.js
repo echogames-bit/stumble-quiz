@@ -239,8 +239,24 @@ function makeBean(team, name) {
   tag.position.y = 2.4;
   group.add(tag);
 
+    // Punch glove
+  const fist = new THREE.Mesh(new THREE.SphereGeometry(0.28, 12, 12), mat(0xffffff));
+  fist.position.set(0.45, 0, 0.4);
+  fist.visible = false;
+  inner.add(fist);
+
+  // Shield bubble
+  const shield = new THREE.Mesh(
+    new THREE.SphereGeometry(1.3, 24, 16),
+    new THREE.MeshStandardMaterial({ color: 0x66ccff, transparent: true, opacity: 0.35,
+                                     emissive: 0x2288ff, emissiveIntensity: 0.4 })
+  );
+  shield.position.y = 0.9;
+  shield.visible = false;
+  group.add(shield);
+
   scene.add(group);
-  return { group, inner, target: new THREE.Vector3(), f: 0, anim: 'idle' };
+  return { group, inner, fist, shield, target: new THREE.Vector3(), f: 0, anim: 'idle', punch: false, sh: false };
 }
 
 function syncAvatars() {
@@ -253,6 +269,8 @@ function syncAvatars() {
     if (a.group.position.distanceTo(a.target) > 8) a.group.position.copy(a.target); // respawn snap
     a.f = p.f;
     a.anim = p.anim;
+        a.punch = p.pu;
+    a.sh = p.sh;
     a.group.visible = state.phase !== 'lobby' && !p.spectating;
   }
   for (const [id, a] of avatars) if (!seen.has(id)) { scene.remove(a.group); avatars.delete(id); }
@@ -266,6 +284,38 @@ $('join').onclick = () => {
   $('start').style.display = 'inline-block';
 };
 $('start').onclick = () => socket.emit('start');
+// ---------- Skills ----------
+const SKILL_INFO = {
+  punch: { icon: '👊', name: 'Punch' },
+  dash: { icon: '💨', name: 'Dash' },
+  superjump: { icon: '🦘', name: 'Super Jump' },
+  shield: { icon: '🛡️', name: 'Shield' },
+};
+let mySkill = localStorage.getItem('qd-skill');
+if (!SKILL_INFO[mySkill]) mySkill = 'punch';
+let lastCd = 0;
+
+function highlightSkill() {
+  document.querySelectorAll('#skillPick button').forEach(b =>
+    b.classList.toggle('selected', b.dataset.skill === mySkill));
+}
+document.querySelectorAll('#skillPick button').forEach(b => {
+  b.onclick = () => {
+    mySkill = b.dataset.skill;
+    localStorage.setItem('qd-skill', mySkill);
+    socket.emit('chooseSkill', mySkill);
+    highlightSkill();
+  };
+});
+highlightSkill();
+$('join').addEventListener('click', () => socket.emit('chooseSkill', mySkill));
+
+// Click/tap the round skill button to use the skill
+$('skillHud').addEventListener('pointerdown', e => {
+  e.preventDefault();
+  keys.skill = true; socket.emit('input', keys);
+  setTimeout(() => { keys.skill = false; socket.emit('input', keys); }, 120);
+});
 
 // ---------- Network ----------
 socket.on('welcome', d => { myId = d.id; if (!course) { course = d.course; buildCourse(); } });
@@ -326,11 +376,11 @@ socket.on('state', s => {
 });
 
 // ---------- Input ----------
-const keys = { forward: false, back: false, left: false, right: false, jump: false, dive: false };
+const keys = { forward: false, back: false, left: false, right: false, jump: false, dive: false, skill: false };
 const keyMap = {
   KeyW: 'forward', ArrowUp: 'forward', KeyS: 'back', ArrowDown: 'back',
   KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right',
-  Space: 'jump', ShiftLeft: 'dive', ShiftRight: 'dive',
+    Space: 'jump', ShiftLeft: 'dive', ShiftRight: 'dive', KeyE: 'skill',
 };
 function setKey(e, val) {
   const k = keyMap[e.code];
@@ -349,9 +399,23 @@ function updateUI() {
   $('red').textContent = `🔴 Red: ${state.scores.red}`;
   $('blue').textContent = `🔵 Blue: ${state.scores.blue}`;
   $('lobby').style.display = state.phase === 'lobby' || !me ? 'flex' : 'none';
-  $('players').innerHTML = state.players
-    .map(p => `<div style="color:${p.team === 'red' ? '#ff6b6b' : '#6b8cff'}">${escapeHtml(p.name)}</div>`).join('');
+   $('players').innerHTML = state.players
+    .map(p => `<div style="color:${p.team === 'red' ? '#ff6b6b' : '#6b8cff'}">${(SKILL_INFO[p.skill] || {}).icon || ''} ${escapeHtml(p.name)}</div>`).join('');
 
+  // Skill button (bottom-left)
+  const hud = $('skillHud');
+  if (state.phase === 'playing' && me && !me.spectating && !me.finished) {
+    const info = SKILL_INFO[me.skill] || SKILL_INFO.punch;
+    hud.style.display = 'flex';
+    hud.innerHTML = me.cd > 0
+      ? `${info.icon}<small>${me.cd.toFixed(1)}s</small>`
+      : `${info.icon}<small>Press E</small>`;
+    hud.classList.toggle('cooling', me.cd > 0);
+    if (lastCd > 0 && me.cd === 0) play('ready'); // ding when skill is ready again
+    lastCd = me.cd;
+  } else {
+    hud.style.display = 'none';
+  }
   const q = $('question');
   if (state.phase === 'playing') {
     $('status').textContent = `⏱ ${state.timeLeft}s`;
@@ -419,6 +483,11 @@ function animate() {
     a.group.position.lerp(a.target, k);
     a.group.rotation.y += wrap(a.f - a.group.rotation.y) * k;
     const inner = a.inner;
+        a.shield.visible = a.sh;
+    if (a.sh) a.shield.rotation.y += dt * 2;
+    const fistZ = a.punch ? 1.3 : 0.4;
+    a.fist.position.z += (fistZ - a.fist.position.z) * Math.min(1, 25 * dt);
+    a.fist.visible = a.punch || a.fist.position.z > 0.5;
 
     if (a.anim === 'tumble') inner.rotation.x += dt * 14;
     else {
