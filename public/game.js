@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { play, unlockAudio, toggleMute } from './sound.js';
 
 const socket = io();
 const $ = id => document.getElementById(id);
@@ -287,6 +288,41 @@ socket.on('state', s => {
 socket.on('wrong', () => {
   $('flash').style.opacity = 0.5;
   setTimeout(() => ($('flash').style.opacity = 0), 150);
+  play('wrong');
+});
+
+// ---------- Sound effects ----------
+addEventListener('pointerdown', unlockAudio);
+addEventListener('keydown', e => {
+  unlockAudio(); // browsers need a click or key press before playing sound
+  if (e.code === 'KeyM' && document.activeElement.tagName !== 'INPUT') {
+    const m = toggleMute();
+    $('help').textContent = m
+      ? '🔇 Sound off (press M to turn on)'
+      : 'WASD / Arrows = move · Space = jump · Shift = dive · M = mute';
+  }
+});
+
+// Sounds from the server. Other players' sounds get quieter with distance.
+socket.on('sfx', e => {
+  if (e.id === myId) return play(e.type);
+  const me = avatars.get(myId);
+  if (!me || !me.group.visible) return;
+  const d = Math.hypot(e.x - me.group.position.x, e.z - me.group.position.z);
+  if (d < 30) play(e.type, 0.6 * (1 - d / 30));
+});
+
+socket.on('roundStart', () => play('start'));
+
+// Win / lose jingle when the round ends
+let lastPhase = null;
+socket.on('state', s => {
+  if (s.phase === 'results' && lastPhase === 'playing') {
+    const me = s.players.find(p => p.id === myId);
+    if (s.winner === 'tie') play('finish');
+    else play(me && me.team === s.winner ? 'win' : 'lose');
+  }
+  lastPhase = s.phase;
 });
 
 // ---------- Input ----------
