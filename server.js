@@ -49,7 +49,7 @@ const R = 0.6, SPEED = 8, JUMP_V = 9, GRAVITY = 25, DIVE_V = 13;
 const SWIM_SPEED = 4.5, SWIM_JUMP = 7;
 const BOUNCE_V = 17, BOUNCE_FWD = 13;
 const TILE_SHAKE = 700, TILE_GONE = 3500;
-const TICK = 1000 / 30, ROUND_TIME = 120, MIN_PLAYERS = 2; // use 1 to test alone
+const TICK = 1000 / 30, ROUND_TIME = 120, MIN_PLAYERS = 1; // use 1 to test alone
 const T0 = Date.now();
 
 // ---------- Skills ----------
