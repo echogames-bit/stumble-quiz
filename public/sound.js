@@ -72,6 +72,15 @@ function burst(out, { dur, vol = 0.5, filter = 'lowpass', f0 = 1000, f1 = f0, q 
 
 // ---------- Sound library ----------
 const SOUNDS = {
+    plop: o => {
+    tone(o, { type: 'sine', f0: 600, f1: 150, dur: 0.15, vol: 0.5 });
+    burst(o, { f0: 1500, f1: 300, dur: 0.2, vol: 0.3 });
+  },
+  stroke: o => burst(o, { filter: 'bandpass', f0: 900, f1: 400, q: 2, dur: 0.18, vol: 0.35 }),
+  wave: o => {
+    burst(o, { f0: 3000, f1: 200, dur: 0.6, vol: 0.7 });
+    tone(o, { type: 'sine', f0: 120, f1: 60, dur: 0.3, vol: 0.4 });
+  },
     punch: o => {
     burst(o, { f0: 3000, f1: 400, dur: 0.12, vol: 0.8 });
     tone(o, { type: 'sine', f0: 180, f1: 70, dur: 0.18, vol: 0.8 });
