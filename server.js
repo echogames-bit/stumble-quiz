@@ -45,7 +45,7 @@ const PUSHER = { hx: 1.6, hz: 1.2, h: 2 };
 const R = 0.6, SPEED = 8, JUMP_V = 9, GRAVITY = 25, DIVE_V = 13;
 const BOUNCE_V = 17, BOUNCE_FWD = 13;          // bounce pad launch
 const TILE_SHAKE = 700, TILE_GONE = 3500;      // ms
-const TICK = 1000 / 30, ROUND_TIME = 180, MIN_PLAYERS = 1; // set MIN_PLAYERS to 2+ for real games
+const TICK = 1000 / 30, ROUND_TIME = 180, MIN_PLAYERS = 3; // set MIN_PLAYERS to 2+ for real games
 const T0 = Date.now();
 
 const QUESTION_BANK = [
