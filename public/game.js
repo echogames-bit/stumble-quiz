@@ -9,6 +9,7 @@ let serverT = 0, serverTAt = 0;
 const avatars = new Map();
 const gateMeshes = [], sweepers = [], pushers = [];
 const hammers = [], discs = [], tileMeshes = [], pads = [], waves = [];
+const bombMeshes = new Map(), explosions = [];
 const DOOR_COLORS = [0xe74c3c, 0x3498db, 0x9b59b6];
 
 // ---------- Renderer & scene ----------
@@ -95,7 +96,6 @@ function buildCourse() {
   water.position.set(0, -18, course.finishZ / 2);
   scene.add(water);
 
-  // Solid floor sections
   let stripe = 0;
   for (const [a, b] of course.floors) {
     for (let z = a; z < b; z += 10) {
@@ -104,7 +104,6 @@ function buildCourse() {
     }
   }
 
-  // Finish line + arch
   for (let x = -hw; x < hw; x++)
     for (let r = 0; r < 2; r++)
       box(1, 0.05, 1, (x + r) % 2 ? 0x111111 : 0xffffff, x + 0.5, 0.03, course.finishZ + r + 0.5);
@@ -113,7 +112,6 @@ function buildCourse() {
   box(W + 2, 1.6, 0.6, 0xff4fa3, 0, 7.5, course.finishZ);
   makeLabel('🏁 FINISH 🏁', W, 1.6, '#ff4fa3').position.set(0, 7.5, course.finishZ - 0.35);
 
-  // Answer gates
   course.gateZs.forEach(gz => {
     const doors = [], labels = [];
     for (let d = 0; d < course.doorCount; d++) {
@@ -133,7 +131,6 @@ function buildCourse() {
     gateMeshes.push({ doors, labels, qSign });
   });
 
-  // Spinning sweepers
   course.sweepers.forEach(s => {
     const g = new THREE.Group();
     g.position.set(0, 0, s.z);
@@ -147,10 +144,8 @@ function buildCourse() {
     sweepers.push({ g, s });
   });
 
-  // Sliding pushers
   course.pushers.forEach(pu => pushers.push({ m: box(3.2, 2, 2.4, 0x7d3cff, 0, 1, pu.z), pu }));
 
-  // Pendulum hammers
   const H = course.hammer;
   course.hammers.forEach(h => {
     box(1, H.pivotY + 1, 1, 0x444444, -hw - 1, (H.pivotY + 1) / 2, h.z);
@@ -174,7 +169,6 @@ function buildCourse() {
     hammers.push({ pivot, h });
   });
 
-  // Disappearing tiles
   const T = course.tiles;
   for (let r = 0; r < T.rows; r++) {
     for (let c = 0; c < T.cols; c++) {
@@ -185,7 +179,6 @@ function buildCourse() {
     }
   }
 
-  // Rotating platforms
   course.discs.forEach(d => {
     const g = new THREE.Group();
     g.position.set(d.x, 0, d.z);
@@ -203,7 +196,6 @@ function buildCourse() {
     discs.push({ g, d });
   });
 
-  // Bounce pads
   course.pads.forEach(pad => {
     const m = box(W, 0.3, pad.depth, 0x39ff14, 0, -0.1, pad.z);
     for (let x = -hw + 2.5; x < hw; x += 5) box(1.2, 0.32, 1.2, 0x1a8f00, x, -0.1, pad.z);
@@ -211,7 +203,6 @@ function buildCourse() {
     pads.push({ m, pad, squash: 0 });
   });
 
-  // Swimming pool
   if (course.pool) {
     const P = course.pool, len = P.z1 - P.z0, mid = (P.z0 + P.z1) / 2;
     box(W, 0.6, len, 0x1c6fd1, 0, -3.3, mid);
@@ -259,13 +250,11 @@ function makeBean(team, name) {
   tag.position.y = 2.4;
   group.add(tag);
 
-  // Punch glove
   const fist = new THREE.Mesh(new THREE.SphereGeometry(0.28, 12, 12), mat(0xffffff));
   fist.position.set(0.45, 0, 0.4);
   fist.visible = false;
   inner.add(fist);
 
-  // Shield bubble
   const shield = new THREE.Mesh(
     new THREE.SphereGeometry(1.3, 24, 16),
     new THREE.MeshStandardMaterial({ color: 0x66ccff, transparent: true, opacity: 0.35,
@@ -296,22 +285,48 @@ function syncAvatars() {
   for (const [id, a] of avatars) if (!seen.has(id)) { scene.remove(a.group); avatars.delete(id); }
 }
 
-// ---------- Lobby ----------
-$('join').onclick = () => {
-  socket.emit('join', $('name').value.trim() || 'Player');
-  socket.emit('chooseSkill', mySkill);
-  $('join').style.display = 'none';
-  $('name').style.display = 'none';
-  $('start').style.display = 'inline-block';
-};
-$('start').onclick = () => socket.emit('start');
-if ($('endRound')) $('endRound').onclick = () => { socket.emit('endRound'); $('endRound').blur(); };
+// ---------- 💣 Bombs ----------
+function makeBomb() {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.SphereGeometry(0.4, 16, 16), mat(0x222222));
+  body.castShadow = true;
+  const fuse = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.3, 8), mat(0x8b5a2b));
+  fuse.position.y = 0.45;
+  const spark = new THREE.Mesh(new THREE.SphereGeometry(0.1, 8, 8), new THREE.MeshBasicMaterial({ color: 0xffdd33 }));
+  spark.position.y = 0.62;
+  g.add(body, fuse, spark);
+  g.userData = { target: new THREE.Vector3(), body, spark, left: 9999 };
+  scene.add(g);
+  return g;
+}
+
+function syncBombs() {
+  const seen = new Set();
+  for (const b of state.bombs || []) {
+    seen.add(b.id);
+    let m = bombMeshes.get(b.id);
+    if (!m) { m = makeBomb(); m.position.set(b.x, b.y, b.z); bombMeshes.set(b.id, m); }
+    m.userData.target.set(b.x, b.y, b.z);
+    m.userData.left = b.l;
+  }
+  for (const [id, m] of bombMeshes) if (!seen.has(id)) { scene.remove(m); bombMeshes.delete(id); }
+}
+
+socket.on('explode', e => {
+  const m = new THREE.Mesh(
+    new THREE.SphereGeometry(1, 24, 16),
+    new THREE.MeshBasicMaterial({ color: 0xff8800, transparent: true, opacity: 0.9 })
+  );
+  m.position.set(e.x, e.y, e.z);
+  scene.add(m);
+  explosions.push({ m, age: 0 });
+});
 
 // ---------- Skills ----------
 const SKILL_INFO = {
   punch: { icon: '👊', name: 'Punch' },
   dash: { icon: '💨', name: 'Dash' },
-  superjump: { icon: '🦘', name: 'Super Jump' },
+  bomb: { icon: '💣', name: 'Bomb' },
   shield: { icon: '🛡️', name: 'Shield' },
 };
 let mySkill = localStorage.getItem('qd-skill');
@@ -332,55 +347,16 @@ document.querySelectorAll('#skillPick button').forEach(b => {
 });
 highlightSkill();
 
-if ($('skillHud')) {
-  $('skillHud').addEventListener('pointerdown', e => {
-    e.preventDefault();
-    keys.skill = true; socket.emit('input', keys);
-    setTimeout(() => { keys.skill = false; socket.emit('input', keys); }, 120);
-  });
-}
-
-// ---------- Network ----------
-socket.on('welcome', d => { myId = d.id; if (!course) { course = d.course; buildCourse(); } });
-socket.on('roundStart', d => {
-  gates = d.gates;
-  gates.forEach((g, gi) => {
-    const gm = gateMeshes[gi];
-    if (!gm) return;
-    setLabel(gm.qSign, g.q, '#ffb400');
-    g.options.forEach((opt, d2) => setLabel(gm.labels[d2], `${'ABC'[d2]}: ${opt}`, '#ffffff'));
-  });
-  play('start');
-});
-
-let lastPhase = null;
-socket.on('state', s => {
-  state = s;
-  serverT = s.t;
-  serverTAt = performance.now();
-  syncAvatars();
-  updateUI();
-  if (s.phase === 'results' && lastPhase === 'playing') {
-    const me = s.players.find(p => p.id === myId);
-    if (s.winner === 'tie') play('finish');
-    else play(me && me.team === s.winner ? 'win' : 'lose');
-  }
-  lastPhase = s.phase;
-});
-
-socket.on('wrong', () => {
-  $('flash').style.opacity = 0.5;
-  setTimeout(() => ($('flash').style.opacity = 0), 150);
-  play('wrong');
-});
-
-socket.on('sfx', e => {
-  if (e.id === myId) return play(e.type);
-  const me = avatars.get(myId);
-  if (!me || !me.group.visible) return;
-  const d = Math.hypot(e.x - me.group.position.x, e.z - me.group.position.z);
-  if (d < 30) play(e.type, 0.6 * (1 - d / 30));
-});
+// ---------- Lobby ----------
+$('join').onclick = () => {
+  socket.emit('join', $('name').value.trim() || 'Player');
+  socket.emit('chooseSkill', mySkill);
+  $('join').style.display = 'none';
+  $('name').style.display = 'none';
+  $('start').style.display = 'inline-block';
+};
+$('start').onclick = () => socket.emit('start');
+if ($('endRound')) $('endRound').onclick = () => { socket.emit('endRound'); $('endRound').blur(); };
 
 // ---------- Input ----------
 const keys = { forward: false, back: false, left: false, right: false, jump: false, dive: false, skill: false };
@@ -406,7 +382,14 @@ function releaseAll() {
 addEventListener('blur', releaseAll);
 document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
 
-// Sound unlock + mute
+if ($('skillHud')) {
+  $('skillHud').addEventListener('pointerdown', e => {
+    e.preventDefault();
+    keys.skill = true; socket.emit('input', keys);
+    setTimeout(() => { keys.skill = false; socket.emit('input', keys); }, 120);
+  });
+}
+
 addEventListener('pointerdown', unlockAudio);
 addEventListener('keydown', e => {
   unlockAudio();
@@ -416,6 +399,56 @@ addEventListener('keydown', e => {
       ? '🔇 Sound off (press M to turn on)'
       : 'WASD / Arrows = move · Space = jump · Shift = dive · E = skill · M = mute';
   }
+});
+
+// ---------- Network ----------
+socket.on('welcome', d => { myId = d.id; if (!course) { course = d.course; buildCourse(); } });
+socket.on('roundStart', d => {
+  gates = d.gates;
+  gates.forEach((g, gi) => {
+    const gm = gateMeshes[gi];
+    if (!gm) return;
+    setLabel(gm.qSign, g.q, '#ffb400');
+    g.options.forEach((opt, d2) => setLabel(gm.labels[d2], `${'ABC'[d2]}: ${opt}`, '#ffffff'));
+  });
+  play('start');
+});
+
+let lastPhase = null;
+socket.on('state', s => {
+  state = s;
+  serverT = s.t;
+  serverTAt = performance.now();
+  syncAvatars();
+  syncBombs();
+  updateUI();
+  if (s.phase === 'results' && lastPhase === 'playing') {
+    const me = s.players.find(p => p.id === myId);
+    if (s.winner === 'tie') play('finish');
+    else play(me && me.team === s.winner ? 'win' : 'lose');
+  }
+  lastPhase = s.phase;
+});
+
+socket.on('full', max => {
+  alert(`Sorry, the game is full (${max} players max). Please try again later.`);
+  $('join').style.display = 'inline-block';
+  $('name').style.display = 'inline-block';
+  $('start').style.display = 'none';
+});
+
+socket.on('wrong', () => {
+  $('flash').style.opacity = 0.5;
+  setTimeout(() => ($('flash').style.opacity = 0), 150);
+  play('wrong');
+});
+
+socket.on('sfx', e => {
+  if (e.id === myId) return play(e.type);
+  const me = avatars.get(myId);
+  if (!me || !me.group.visible) return;
+  const d = Math.hypot(e.x - me.group.position.x, e.z - me.group.position.z);
+  if (d < 30) play(e.type, 0.6 * (1 - d / 30));
 });
 
 // ---------- UI ----------
@@ -473,6 +506,7 @@ const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05), time = clock.elapsedTime;
+  const k = 1 - Math.exp(-15 * dt);
 
   const t = serverT + (performance.now() - serverTAt) / 1000;
   sweepers.forEach(({ g, s }) => (g.rotation.y = -t * s.speed));
@@ -483,9 +517,9 @@ function animate() {
 
   if (course && course.pool) {
     const P = course.pool, len = P.z1 - P.z0;
-    waves.forEach(({ m, k }) => {
-      m.position.z = P.z1 - (((t * P.waveSpeed + k * P.waveGap) % len) + len) % len;
-      m.position.y = Math.sin(time * 6 + k) * 0.08;
+    waves.forEach(({ m, k: wk }) => {
+      m.position.z = P.z1 - (((t * P.waveSpeed + wk * P.waveGap) % len) + len) % len;
+      m.position.y = Math.sin(time * 6 + wk) * 0.08;
     });
   }
 
@@ -512,7 +546,29 @@ function animate() {
     pd.m.scale.y = 1 - 0.6 * pd.squash;
   });
 
-  const k = 1 - Math.exp(-15 * dt);
+  // 💣 Bombs: fly smoothly, spin, and flash red faster before exploding
+  for (const m of bombMeshes.values()) {
+    m.position.lerp(m.userData.target, k);
+    m.rotation.x += dt * 6;
+    const blink = m.userData.left < 500 ? Math.sin(time * 40) > 0 : Math.sin(time * 12) > 0.6;
+    m.userData.body.material.color.setHex(blink ? 0xff2222 : 0x222222);
+    m.userData.spark.scale.setScalar(0.7 + Math.random() * 0.6);
+  }
+
+  // 💥 Explosions: grow and fade out
+  for (let i = explosions.length - 1; i >= 0; i--) {
+    const ex = explosions[i];
+    ex.age += dt;
+    ex.m.scale.setScalar(1 + (ex.age / 0.4) * 3);
+    ex.m.material.opacity = Math.max(0, 0.9 * (1 - ex.age / 0.4));
+    if (ex.age >= 0.4) {
+      scene.remove(ex.m);
+      ex.m.geometry.dispose();
+      ex.m.material.dispose();
+      explosions.splice(i, 1);
+    }
+  }
+
   for (const a of avatars.values()) {
     a.group.position.lerp(a.target, k);
     a.group.rotation.y += wrap(a.f - a.group.rotation.y) * k;
