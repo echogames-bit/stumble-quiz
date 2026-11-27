@@ -1,0 +1,381 @@
+const express = require('express');
+const http = require('http');
+const { Server } = require('socket.io');
+
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server);
+app.use(express.static('public'));
+
+// ---------- Course layout (sent to clients so both sides agree) ----------
+const COURSE = {
+  halfWidth: 10,
+  finishZ: 300,
+  doorCount: 3,
+  // Solid floor sections [startZ, endZ]. Everything between them is a pit.
+  floors: [[-4, 80], [104, 145], [185, 216], [228, 316]],
+  gateZs: [35, 115, 195],
+  checkpoints: [107, 188, 232],
+  sweepers: [{ z: 20, speed: 1.6 }, { z: 245, speed: -2.1 }],
+  pushers: [
+    { z: 122, speed: 1.8, range: 7 },
+    { z: 130, speed: -2.3, range: 7 },
+    { z: 285, speed: 2.6, range: 7 },
+  ],
+  hammer: { pivotY: 10, len: 9, amp: 1.1, r: 1.4 },
+  hammers: [
+    { z: 50, speed: 1.7, phase: 0 },
+    { z: 60, speed: 1.7, phase: 2.1 },
+    { z: 70, speed: 1.7, phase: 4.2 },
+    { z: 258, speed: 2.2, phase: 0 },
+    { z: 268, speed: 2.2, phase: 3.1 },
+  ],
+  tiles: { z0: 80, rows: 6, cols: 5, size: 4 },
+  discs: [
+    { x: -2, z: 151, r: 5.5, speed: 0.8 },
+    { x: 2, z: 165, r: 5.5, speed: -1.1 },
+    { x: -2, z: 179, r: 5.5, speed: 1.3 },
+  ],
+  pads: [{ z: 213, depth: 4 }],
+};
+const DOOR_W = (COURSE.halfWidth * 2) / COURSE.doorCount;
+const PUSHER = { hx: 1.6, hz: 1.2, h: 2 };
+
+// ---------- Physics / game constants ----------
+const R = 0.6, SPEED = 8, JUMP_V = 9, GRAVITY = 25, DIVE_V = 13;
+const BOUNCE_V = 17, BOUNCE_FWD = 13;          // bounce pad launch
+const TILE_SHAKE = 700, TILE_GONE = 3500;      // ms
+const TICK = 1000 / 30, ROUND_TIME = 180, MIN_PLAYERS = 1; // set MIN_PLAYERS to 2+ for real games
+const T0 = Date.now();
+
+const QUESTION_BANK = [
+  { q: 'What has keys but cannot open locks?', options: ['Piano', 'Map', 'Door'], answer: 0 },
+  { q: 'What gets wetter the more it dries?', options: ['Sponge', 'Towel', 'Rain'], answer: 1 },
+  { q: 'I have hands but cannot clap. What am I?', options: ['Robot', 'Glove', 'Clock'], answer: 2 },
+  { q: 'Once in a minute, twice in a moment, never in a thousand years?', options: ['Letter M', 'Second', 'Blink'], answer: 0 },
+  { q: 'What can you catch but not throw?', options: ['Ball', 'A cold', 'Fish'], answer: 1 },
+  { q: 'What has to be broken before you can use it?', options: ['Glass', 'Rule', 'Egg'], answer: 2 },
+  { q: 'The more you take, the more you leave behind?', options: ['Footsteps', 'Time', 'Photos'], answer: 0 },
+  { q: 'What goes up but never comes down?', options: ['Balloon', 'Your age', 'Smoke'], answer: 1 },
+  { q: 'What has one eye but cannot see?', options: ['Pirate', 'Storm', 'Needle'], answer: 2 },
+  { q: 'What runs but never walks?', options: ['Water', 'Clock', 'Wind'], answer: 0 },
+];
+// ---------- State ----------
+let phase = 'lobby'; // lobby | playing | results
+let players = {};
+let gates = [];
+let tiles = [];
+let scores = { red: 0, blue: 0 };
+let reveals = { red: {}, blue: {} };
+let finishOrder = [];
+let roundEnd = 0, resultsUntil = 0, winner = null;
+
+function shuffle(a) {
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+function buildGates() {
+  const picks = shuffle([...QUESTION_BANK]).slice(0, COURSE.gateZs.length);
+  return picks.map((item, i) => {
+    const correct = item.options[item.answer];
+    const options = shuffle([...item.options]);
+    return { z: COURSE.gateZs[i], q: item.q, options, answer: options.indexOf(correct) };
+  });
+}
+const publicGates = () => gates.map(({ z, q, options }) => ({ z, q, options })); // never send answers
+
+// Tile states: 0 = solid, 1 = shaking, 2 = gone
+function resetTiles() {
+  const T = COURSE.tiles;
+  tiles = Array.from({ length: T.rows * T.cols }, () => ({ s: 0, until: 0 }));
+}
+function updateTiles(now) {
+  for (const tl of tiles) {
+    if (tl.s === 1 && now >= tl.until) { tl.s = 2; tl.until = now + TILE_GONE; }
+    else if (tl.s === 2 && now >= tl.until) tl.s = 0;
+  }
+}
+resetTiles();
+
+// What is under the player? Returns null over a pit.
+function surfaceAt(x, z) {
+  const hw = COURSE.halfWidth;
+  if (Math.abs(x) <= hw) {
+    for (const [a, b] of COURSE.floors) if (z >= a && z <= b) return { type: 'floor' };
+    const T = COURSE.tiles;
+    const row = Math.floor((z - T.z0) / T.size);
+    const col = Math.min(T.cols - 1, Math.floor((x + hw) / T.size));
+    if (row >= 0 && row < T.rows && col >= 0) {
+      const i = row * T.cols + col;
+      return tiles[i].s < 2 ? { type: 'tile', i } : null;
+    }
+  }
+  for (const d of COURSE.discs)
+    if (Math.hypot(x - d.x, z - d.z) <= d.r) return { type: 'disc', d };
+  return null;
+}
+
+function pickTeam() {
+  const c = { red: 0, blue: 0 };
+  Object.values(players).forEach(p => c[p.team]++);
+  return c.red <= c.blue ? 'red' : 'blue';
+}
+
+function spawn(p, i) {
+  p.x = COURSE.halfWidth - 2 - (i % 8) * 2.2; p.y = 0; p.z = 2;
+  p.vx = p.vy = p.vz = 0;
+  p.facing = 0; p.anim = 'idle'; p.grounded = true; p.launched = false;
+  p.checkpointZ = 2; p.gateIndex = 0; p.finished = false;
+  p.stunUntil = 0; p.hitUntil = 0; p.spectating = false;
+}
+
+function knock(p, now, vx, vy, vz, ms) {
+  p.vx = vx; p.vy = vy; p.vz = vz;
+  p.stunUntil = now + ms; p.hitUntil = now + 400;
+  p.anim = 'tumble'; p.grounded = false; p.launched = false;
+}
+
+function startRound() {
+  phase = 'playing';
+  gates = buildGates();
+  resetTiles();
+  scores = { red: 0, blue: 0 };
+  reveals = { red: {}, blue: {} };
+  finishOrder = []; winner = null;
+  Object.values(players).forEach(spawn);
+  roundEnd = Date.now() + ROUND_TIME * 1000;
+  io.emit('roundStart', { gates: publicGates() });
+}
+
+function endRound() {
+  phase = 'results';
+  resultsUntil = Date.now() + 6000;
+  winner = scores.red > scores.blue ? 'red' : scores.blue > scores.red ? 'blue' : 'tie';
+}
+
+// ---------- Per-player physics step ----------
+function stepPlayer(p, now, t, dt) {
+  const stunned = now < p.stunUntil;
+  const inp = p.input;
+
+  // forward = +z, left = +x (camera looks down +z)
+  let mx = (inp.left ? 1 : 0) - (inp.right ? 1 : 0);
+  let mz = (inp.forward ? 1 : 0) - (inp.back ? 1 : 0);
+  const len = Math.hypot(mx, mz);
+  if (len) { mx /= len; mz /= len; }
+
+  if (!stunned) {
+    if (p.anim === 'tumble' || p.anim === 'dive') p.anim = 'idle';
+    if (p.launched) {
+      // Flying from a bounce pad: keep forward speed, allow light side steering
+      p.vx += (mx * SPEED - p.vx) * Math.min(1, 2 * dt);
+    } else {
+      const k = Math.min(1, (p.grounded ? 12 : 4) * dt);
+      p.vx += (mx * SPEED - p.vx) * k;
+      p.vz += (mz * SPEED - p.vz) * k;
+    }
+    if (len) p.facing = Math.atan2(mx, mz);
+
+    if (inp.jump && p.grounded) {
+      p.vy = JUMP_V; p.grounded = false;
+    } else if (inp.dive && p.grounded && len) {
+      p.vx = Math.sin(p.facing) * DIVE_V; p.vz = Math.cos(p.facing) * DIVE_V;
+      p.vy = 4; p.grounded = false; p.stunUntil = now + 650; p.anim = 'dive';
+    }
+  } else if (p.grounded) {
+    const f = Math.max(0, 1 - 4 * dt);
+    p.vx *= f; p.vz *= f;
+  }
+
+  // Integrate
+  p.x += p.vx * dt; p.z += p.vz * dt;
+  p.vy -= GRAVITY * dt; p.y += p.vy * dt;
+
+  // Ground check (floor, tiles, discs)
+  const surf = surfaceAt(p.x, p.z);
+  if (surf && p.y <= 0 && p.y > -0.8 && p.vy <= 0) {
+    p.y = 0; p.vy = 0; p.grounded = true; p.launched = false;
+  } else {
+    p.grounded = false;
+  }
+
+  if (p.grounded) {
+    // Disappearing tiles start shaking when stepped on
+    if (surf.type === 'tile' && tiles[surf.i].s === 0) {
+      tiles[surf.i].s = 1;
+      tiles[surf.i].until = now + TILE_SHAKE;
+    }
+    // Rotating discs carry the player around their center
+    if (surf.type === 'disc') {
+      const d = surf.d, a = d.speed * dt, c = Math.cos(a), s = Math.sin(a);
+      const rx = p.x - d.x, rz = p.z - d.z;
+      p.x = d.x + rx * c + rz * s;
+      p.z = d.z - rx * s + rz * c;
+      p.facing += a;
+    }
+    // Bounce pads launch the player up and forward
+    for (const pad of COURSE.pads) {
+      if (Math.abs(p.z - pad.z) <= pad.depth / 2 && Math.abs(p.x) <= COURSE.halfWidth) {
+        p.vy = BOUNCE_V;
+        p.vz = Math.max(p.vz, BOUNCE_FWD);
+        p.grounded = false; p.launched = true;
+      }
+    }
+    // Zone checkpoints
+    for (const cp of COURSE.checkpoints)
+      if (p.z >= cp && cp > p.checkpointZ) p.checkpointZ = cp;
+  }
+
+  if (p.y < -20) { // fell in a pit: respawn at checkpoint
+    p.x = (Math.random() - 0.5) * 8; p.y = 3; p.z = p.checkpointZ;
+    p.vx = p.vy = p.vz = 0; p.stunUntil = now + 500; p.anim = 'idle'; p.launched = false;
+  }
+
+  // Obstacles
+  if (now >= p.hitUntil) {
+    // Spinning sweepers
+    for (const s of COURSE.sweepers) {
+      const a = t * s.speed, cx = Math.cos(a), cz = Math.sin(a);
+      const rx = p.x, rz = p.z - s.z;
+      const proj = Math.max(-COURSE.halfWidth, Math.min(COURSE.halfWidth, rx * cx + rz * cz));
+      const ox = rx - cx * proj, oz = rz - cz * proj;
+      if (Math.hypot(ox, oz) < R + 0.35 && p.y < 1.1) {
+        const sign = Math.sign(s.speed * proj) || 1;
+        knock(p, now, -cz * sign * 14, 7, cx * sign * 14, 900);
+      }
+    }
+    // Sliding pushers
+    for (const pu of COURSE.pushers) {
+      const px = Math.sin(t * pu.speed) * pu.range;
+      const dx = p.x - px, dz = p.z - pu.z;
+      const ox = PUSHER.hx + R - Math.abs(dx), oz = PUSHER.hz + R - Math.abs(dz);
+      if (ox > 0 && oz > 0 && p.y < PUSHER.h) {
+        if (ox < oz) {
+          const s = Math.sign(dx) || 1;
+          p.x = px + s * (PUSHER.hx + R);
+          knock(p, now, s * 15, 5, p.vz, 700);
+        } else {
+          const s = Math.sign(dz) || 1;
+          p.z = pu.z + s * (PUSHER.hz + R);
+          knock(p, now, p.vx, 3, s * 8, 500);
+        }
+      }
+    }
+    // Pendulum hammers
+    const H = COURSE.hammer;
+    for (const h of COURSE.hammers) {
+      const ang = t * h.speed + h.phase;
+      const th = H.amp * Math.sin(ang);
+      const hx = H.len * Math.sin(th), hy = H.pivotY - H.len * Math.cos(th);
+      const dx = p.x - hx, dy = p.y + 0.9 - hy, dz = p.z - h.z;
+      if (Math.hypot(dx, dy, dz) < H.r + R) {
+        const omega = H.amp * h.speed * Math.cos(ang); // swing direction
+        const dir = Math.abs(omega) > 0.2 ? Math.sign(omega) : (Math.sign(dx) || 1);
+        knock(p, now, dir * 18, 9, dz * 2, 1000);
+      }
+    }
+  }
+
+  // Answer gates
+  const g = gates[p.gateIndex];
+  if (g && p.z + R >= g.z) {
+    const door = Math.max(0, Math.min(COURSE.doorCount - 1, Math.floor((COURSE.halfWidth - p.x) / DOOR_W)));
+    if (door === g.answer) {
+      if (reveals[p.team][p.gateIndex] === undefined) {
+        reveals[p.team][p.gateIndex] = g.answer; // team reveal
+        scores[p.team] += 2;
+      }
+      p.gateIndex++;
+      p.checkpointZ = Math.max(p.checkpointZ, g.z + 3);
+    } else {
+      p.z = g.z - R - 0.05;
+      knock(p, now, p.vx * 0.3, 5, -12, 1000);
+      io.to(p.id).emit('wrong');
+    }
+  } else if (!g && !p.finished && p.z >= COURSE.finishZ) {
+    p.finished = true;
+    finishOrder.push(p.id);
+    scores[p.team] += Math.max(1, 10 - (finishOrder.length - 1) * 2);
+  }
+}
+
+// Simple player-vs-player bumping
+function separate(list) {
+  for (let i = 0; i < list.length; i++) {
+    for (let j = i + 1; j < list.length; j++) {
+      const a = list[i], b = list[j];
+      const dx = b.x - a.x, dz = b.z - a.z, d = Math.hypot(dx, dz);
+      if (d > 0 && d < 2 * R && Math.abs(a.y - b.y) < 1.5) {
+        const push = (2 * R - d) / 2, nx = dx / d, nz = dz / d;
+        a.x -= nx * push; a.z -= nz * push;
+        b.x += nx * push; b.z += nz * push;
+      }
+    }
+  }
+}
+
+// ---------- Networking ----------
+io.on('connection', socket => {
+  socket.emit('welcome', { id: socket.id, course: COURSE });
+
+  socket.on('join', name => {
+    if (players[socket.id]) return;
+    const p = { id: socket.id, name: String(name || 'Player').slice(0, 12), team: pickTeam(), input: {} };
+    spawn(p, Object.keys(players).length);
+    players[socket.id] = p;
+    if (phase === 'playing') {
+      p.spectating = true;
+      socket.emit('roundStart', { gates: publicGates() });
+    }
+  });
+
+  socket.on('input', i => {
+    const p = players[socket.id];
+    if (!p || typeof i !== 'object' || !i) return;
+    p.input = {
+      forward: !!i.forward, back: !!i.back, left: !!i.left,
+      right: !!i.right, jump: !!i.jump, dive: !!i.dive,
+    };
+  });
+
+  socket.on('start', () => {
+    if (phase === 'lobby' && Object.keys(players).length >= MIN_PLAYERS) startRound();
+  });
+
+  socket.on('disconnect', () => delete players[socket.id]);
+});
+
+// ---------- Game loop ----------
+setInterval(() => {
+  const now = Date.now(), dt = TICK / 1000, t = (now - T0) / 1000;
+  updateTiles(now);
+
+  if (phase === 'playing') {
+    const active = Object.values(players).filter(p => !p.spectating);
+    active.forEach(p => stepPlayer(p, now, t, dt));
+    separate(active);
+    if (now >= roundEnd || (active.length && active.every(p => p.finished))) endRound();
+  } else if (phase === 'results' && now >= resultsUntil) {
+    phase = 'lobby';
+  }
+
+  io.emit('state', {
+    t, phase, winner, scores, reveals,
+    tiles: tiles.map(tl => tl.s).join(''), // e.g. "0001200..."
+    timeLeft: phase === 'playing' ? Math.max(0, Math.ceil((roundEnd - now) / 1000)) : 0,
+    players: Object.values(players).map(p => ({
+      id: p.id, name: p.name, team: p.team,
+      x: +p.x.toFixed(2), y: +p.y.toFixed(2), z: +p.z.toFixed(2),
+      f: +p.facing.toFixed(2),
+      anim: p.anim === 'idle' && p.grounded && Math.hypot(p.vx, p.vz) > 1 ? 'run' : p.anim,
+      gateIndex: p.gateIndex, finished: p.finished, spectating: p.spectating,
+    })),
+  });
+}, TICK);
+
+const PORT = process.env.PORT || 3000;
+server.listen(PORT, () => console.log(`Quiz Dash 3D running on http://localhost:${PORT}`));
