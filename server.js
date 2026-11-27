@@ -12,14 +12,14 @@ const COURSE = {
   halfWidth: 10,
   finishZ: 300,
   doorCount: 3,
-  floors: [[-4, 80], [104, 145], [185, 216], [228, 316]],
+  // Solid floor sections. The gap 276-294 is the swimming pool.
+  floors: [[-4, 80], [104, 145], [185, 216], [228, 276], [294, 316]],
   gateZs: [35, 115, 195],
-  checkpoints: [107, 188, 232],
+  checkpoints: [107, 188, 232, 272],
   sweepers: [{ z: 20, speed: 1.6 }, { z: 245, speed: -2.1 }],
   pushers: [
     { z: 122, speed: 1.8, range: 7 },
     { z: 130, speed: -2.3, range: 7 },
-    { z: 285, speed: 2.6, range: 7 },
   ],
   hammer: { pivotY: 10, len: 9, amp: 1.1, r: 1.4 },
   hammers: [
@@ -36,12 +36,17 @@ const COURSE = {
     { x: -2, z: 179, r: 5.5, speed: 1.3 },
   ],
   pads: [{ z: 213, depth: 4 }],
+  // 🏊 Swimming pool
+  pool: { z0: 276, z1: 294, y: -0.7, current: 3, waveSpeed: 6, waveGap: 9, waveCount: 2 },
 };
 const DOOR_W = (COURSE.halfWidth * 2) / COURSE.doorCount;
 const PUSHER = { hx: 1.6, hz: 1.2, h: 2 };
+const POOL = COURSE.pool;
+const POOL_LEN = POOL.z1 - POOL.z0;
 
 // ---------- Physics / game constants ----------
 const R = 0.6, SPEED = 8, JUMP_V = 9, GRAVITY = 25, DIVE_V = 13;
+const SWIM_SPEED = 4.5, SWIM_JUMP = 7;
 const BOUNCE_V = 17, BOUNCE_FWD = 13;
 const TILE_SHAKE = 700, TILE_GONE = 3500;
 const TICK = 1000 / 30, ROUND_TIME = 120, MIN_PLAYERS = 2; // use 1 to test alone
@@ -58,7 +63,7 @@ const PUNCH_RANGE = 2.6, PUNCH_FORCE = 15;
 const DASH_V = 20, DASH_MS = 250;
 const SUPERJUMP_V = 16;
 const SHIELD_MS = 3000;
-const FRIENDLY_PUNCH = false; // true = you can also punch teammates
+const FRIENDLY_PUNCH = false;
 
 const QUESTION_BANK = [
   { q: 'What has keys but cannot open locks?', options: ['Piano', 'Map', 'Door'], answer: 0 },
@@ -113,10 +118,14 @@ function updateTiles(now) {
 }
 resetTiles();
 
+// Wave position (same formula on the client)
+const waveZ = (k, t) => POOL.z1 - (((t * POOL.waveSpeed + k * POOL.waveGap) % POOL_LEN) + POOL_LEN) % POOL_LEN;
+
 function surfaceAt(x, z) {
   const hw = COURSE.halfWidth;
   if (Math.abs(x) <= hw) {
     for (const [a, b] of COURSE.floors) if (z >= a && z <= b) return { type: 'floor' };
+    if (z >= POOL.z0 && z <= POOL.z1) return { type: 'water' };
     const T = COURSE.tiles;
     const row = Math.floor((z - T.z0) / T.size);
     const col = Math.min(T.cols - 1, Math.floor((x + hw) / T.size));
@@ -142,9 +151,10 @@ function spawn(p, i) {
   p.facing = 0; p.anim = 'idle'; p.grounded = true; p.launched = false;
   p.checkpointZ = 2; p.gateIndex = 0; p.finished = false;
   p.stunUntil = 0; p.hitUntil = 0; p.spectating = false;
-  p.input = {}; // clear stuck keys
+  p.input = {};
   p.skillReadyAt = 0; p.skillHeld = false;
   p.shieldUntil = 0; p.dashUntil = 0; p.punchUntil = 0;
+  p.wet = false; p.swimming = false;
 }
 
 function sfx(p, type, onlyMe = false) {
@@ -153,7 +163,6 @@ function sfx(p, type, onlyMe = false) {
   else io.emit('sfx', e);
 }
 
-// force = true ignores the shield (used for wrong doors)
 function knock(p, now, vx, vy, vz, ms, sound = 'hit', force = false) {
   if (!force && now < p.shieldUntil) {
     p.hitUntil = now + 400;
@@ -179,7 +188,7 @@ function useSkill(p, now, others) {
       if (q === p || q.finished || (!FRIENDLY_PUNCH && q.team === p.team)) continue;
       const dx = q.x - p.x, dz = q.z - p.z, d = Math.hypot(dx, dz);
       if (d > PUNCH_RANGE || Math.abs(q.y - p.y) > 1.5) continue;
-      if (d > 0.01 && (dx * fx + dz * fz) / d < 0.3) continue; // must be in front
+      if (d > 0.01 && (dx * fx + dz * fz) / d < 0.3) continue;
       const nx = d > 0.01 ? dx / d : fx, nz = d > 0.01 ? dz / d : fz;
       knock(q, now, nx * PUNCH_FORCE, 7, nz * PUNCH_FORCE, 900, 'punch');
       hit = true;
@@ -192,7 +201,7 @@ function useSkill(p, now, others) {
     p.grounded = false; p.launched = false;
     sfx(p, 'dash');
   } else if (p.skill === 'superjump') {
-    if (!p.grounded) return; // only from the ground (cooldown not used)
+    if (!p.grounded) return;
     p.vy = SUPERJUMP_V; p.grounded = false;
     sfx(p, 'superjump');
   } else if (p.skill === 'shield') {
@@ -223,14 +232,15 @@ function endRound() {
 // ---------- Per-player physics step ----------
 function stepPlayer(p, now, t, dt, others) {
   const inp = p.input;
+  const hw = COURSE.halfWidth;
 
-  // Skill: trigger once per key press
   const pressed = !!inp.skill && !p.skillHeld;
   p.skillHeld = !!inp.skill;
   if (pressed && !p.finished) useSkill(p, now, others);
 
   const stunned = now < p.stunUntil;
   const dashing = now < p.dashUntil;
+  const speed = p.wet ? SWIM_SPEED : SPEED;
 
   let mx = (inp.left ? 1 : 0) - (inp.right ? 1 : 0);
   let mz = (inp.forward ? 1 : 0) - (inp.back ? 1 : 0);
@@ -242,18 +252,18 @@ function stepPlayer(p, now, t, dt, others) {
     if (dashing) {
       // keep dash speed
     } else if (p.launched) {
-      p.vx += (mx * SPEED - p.vx) * Math.min(1, 2 * dt);
+      p.vx += (mx * speed - p.vx) * Math.min(1, 2 * dt);
     } else {
       const k = Math.min(1, (p.grounded ? 12 : 4) * dt);
-      p.vx += (mx * SPEED - p.vx) * k;
-      p.vz += (mz * SPEED - p.vz) * k;
+      p.vx += (mx * speed - p.vx) * k;
+      p.vz += (mz * speed - p.vz) * k;
     }
     if (len && !dashing) p.facing = Math.atan2(mx, mz);
 
     if (inp.jump && p.grounded) {
-      p.vy = JUMP_V; p.grounded = false;
-      sfx(p, 'jump');
-    } else if (inp.dive && p.grounded && len) {
+      p.vy = p.swimming ? SWIM_JUMP : JUMP_V; p.grounded = false;
+      sfx(p, p.swimming ? 'stroke' : 'jump');
+    } else if (inp.dive && p.grounded && len && !p.wet) {
       p.vx = Math.sin(p.facing) * DIVE_V; p.vz = Math.cos(p.facing) * DIVE_V;
       p.vy = 4; p.grounded = false; p.stunUntil = now + 650; p.anim = 'dive';
       sfx(p, 'dive');
@@ -263,15 +273,29 @@ function stepPlayer(p, now, t, dt, others) {
     p.vx *= f; p.vz *= f;
   }
 
+  // 🌊 Side current in the pool
+  if (p.wet) p.x += POOL.current * Math.sin(t * 0.7) * dt;
+
   p.x += p.vx * dt; p.z += p.vz * dt;
   p.vy -= GRAVITY * dt; p.y += p.vy * dt;
 
+  // Pool walls
+  if (p.z >= POOL.z0 && p.z <= POOL.z1 && p.y < 0.5)
+    p.x = Math.max(-(hw - R), Math.min(hw - R, p.x));
+
   const surf = surfaceAt(p.x, p.z);
-  if (surf && p.y <= 0 && p.y > -0.8 && p.vy <= 0) {
-    p.y = 0; p.vy = 0; p.grounded = true; p.launched = false;
+  const inWater = !!surf && surf.type === 'water';
+  const groundY = inWater ? POOL.y : 0;
+  if (surf && p.y <= groundY && p.y > groundY - 0.8 && p.vy <= 0) {
+    p.y = groundY; p.vy = 0; p.grounded = true; p.launched = false;
   } else {
     p.grounded = false;
   }
+
+  // Swimming state
+  p.swimming = p.grounded && inWater;
+  if (p.swimming && !p.wet) { p.wet = true; sfx(p, 'plop'); }
+  if (!inWater) p.wet = false;
 
   if (p.grounded) {
     if (surf.type === 'tile' && tiles[surf.i].s === 0) {
@@ -287,7 +311,7 @@ function stepPlayer(p, now, t, dt, others) {
       p.facing += a;
     }
     for (const pad of COURSE.pads) {
-      if (Math.abs(p.z - pad.z) <= pad.depth / 2 && Math.abs(p.x) <= COURSE.halfWidth) {
+      if (Math.abs(p.z - pad.z) <= pad.depth / 2 && Math.abs(p.x) <= hw) {
         p.vy = BOUNCE_V;
         p.vz = Math.max(p.vz, BOUNCE_FWD);
         p.grounded = false; p.launched = true;
@@ -302,7 +326,7 @@ function stepPlayer(p, now, t, dt, others) {
     sfx(p, 'splash');
     p.x = (Math.random() - 0.5) * 8; p.y = 3; p.z = p.checkpointZ;
     p.vx = p.vy = p.vz = 0; p.stunUntil = now + 500; p.anim = 'idle';
-    p.launched = false; p.dashUntil = 0;
+    p.launched = false; p.dashUntil = 0; p.wet = false; p.swimming = false;
   }
 
   // Obstacles
@@ -310,7 +334,7 @@ function stepPlayer(p, now, t, dt, others) {
     for (const s of COURSE.sweepers) {
       const a = t * s.speed, cx = Math.cos(a), cz = Math.sin(a);
       const rx = p.x, rz = p.z - s.z;
-      const proj = Math.max(-COURSE.halfWidth, Math.min(COURSE.halfWidth, rx * cx + rz * cz));
+      const proj = Math.max(-hw, Math.min(hw, rx * cx + rz * cz));
       const ox = rx - cx * proj, oz = rz - cz * proj;
       if (Math.hypot(ox, oz) < R + 0.35 && p.y < 1.1) {
         const sign = Math.sign(s.speed * proj) || 1;
@@ -345,12 +369,21 @@ function stepPlayer(p, now, t, dt, others) {
         knock(p, now, dir * 18, 9, dz * 2, 1000, 'thwack');
       }
     }
+    // 🌊 Waves: jump over them or get tossed back
+    if (p.wet && p.y < -0.3) {
+      for (let k = 0; k < POOL.waveCount; k++) {
+        if (Math.abs(p.z - waveZ(k, t)) < 0.8) {
+          knock(p, now, p.vx * 0.5, 7, -4, 600, 'wave');
+          break;
+        }
+      }
+    }
   }
 
   // Answer gates
   const g = gates[p.gateIndex];
   if (g && p.z + R >= g.z) {
-    const door = Math.max(0, Math.min(COURSE.doorCount - 1, Math.floor((COURSE.halfWidth - p.x) / DOOR_W)));
+    const door = Math.max(0, Math.min(COURSE.doorCount - 1, Math.floor((hw - p.x) / DOOR_W)));
     if (door === g.answer) {
       if (reveals[p.team][p.gateIndex] === undefined) {
         reveals[p.team][p.gateIndex] = g.answer;
@@ -363,7 +396,7 @@ function stepPlayer(p, now, t, dt, others) {
       sfx(p, 'correct', true);
     } else {
       p.z = g.z - R - 0.05;
-      knock(p, now, p.vx * 0.3, 5, -12, 1000, 'hit', true); // shield can't save a wrong answer
+      knock(p, now, p.vx * 0.3, 5, -12, 1000, 'hit', true);
       io.to(p.id).emit('wrong');
     }
   } else if (!g && !p.finished && p.z >= COURSE.finishZ) {
@@ -454,6 +487,7 @@ setInterval(() => {
       x: +p.x.toFixed(2), y: +p.y.toFixed(2), z: +p.z.toFixed(2),
       f: +p.facing.toFixed(2),
       anim: now < p.dashUntil ? 'dive'
+        : p.wet && p.anim === 'idle' ? 'swim'
         : p.anim === 'idle' && p.grounded && Math.hypot(p.vx, p.vz) > 1 ? 'run' : p.anim,
       cd: Math.max(0, Math.ceil((p.skillReadyAt - now) / 100) / 10),
       sh: now < p.shieldUntil,
