@@ -72,6 +72,23 @@ function burst(out, { dur, vol = 0.5, filter = 'lowpass', f0 = 1000, f1 = f0, q 
 
 // ---------- Sound library ----------
 const SOUNDS = {
+    punch: o => {
+    burst(o, { f0: 3000, f1: 400, dur: 0.12, vol: 0.8 });
+    tone(o, { type: 'sine', f0: 180, f1: 70, dur: 0.18, vol: 0.8 });
+  },
+  swing: o => burst(o, { filter: 'bandpass', f0: 800, f1: 2000, q: 3, dur: 0.15, vol: 0.4 }),
+  dash: o => {
+    burst(o, { filter: 'bandpass', f0: 600, f1: 3000, q: 2, dur: 0.3, vol: 0.5 });
+    tone(o, { type: 'triangle', f0: 400, f1: 900, dur: 0.2, vol: 0.15 });
+  },
+  superjump: o => {
+    tone(o, { type: 'square', f0: 200, f1: 1200, dur: 0.35, vol: 0.15 });
+    tone(o, { type: 'sine', f0: 300, f1: 1600, dur: 0.4, vol: 0.3 });
+  },
+  shield: o => [523, 784, 1047].forEach((f, i) =>
+    tone(o, { type: 'sine', f0: f, dur: 0.5, vol: 0.25, at: i * 0.05 })),
+  block: o => tone(o, { type: 'triangle', f0: 1400, f1: 900, dur: 0.15, vol: 0.4 }),
+  ready: o => tone(o, { type: 'sine', f0: 1000, dur: 0.08, vol: 0.2 }),
   jump: o => tone(o, { type: 'square', f0: 300, f1: 650, dur: 0.12, vol: 0.12 }),
 
   dive: o => burst(o, { filter: 'bandpass', f0: 1200, f1: 300, q: 2, dur: 0.25, vol: 0.4 }),
