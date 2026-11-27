@@ -7,12 +7,11 @@ const server = http.createServer(app);
 const io = new Server(server);
 app.use(express.static('public'));
 
-// ---------- Course layout (sent to clients so both sides agree) ----------
+// ---------- Course layout ----------
 const COURSE = {
   halfWidth: 10,
   finishZ: 300,
   doorCount: 3,
-  // Solid floor sections [startZ, endZ]. Everything between them is a pit.
   floors: [[-4, 80], [104, 145], [185, 216], [228, 316]],
   gateZs: [35, 115, 195],
   checkpoints: [107, 188, 232],
@@ -45,8 +44,21 @@ const PUSHER = { hx: 1.6, hz: 1.2, h: 2 };
 const R = 0.6, SPEED = 8, JUMP_V = 9, GRAVITY = 25, DIVE_V = 13;
 const BOUNCE_V = 17, BOUNCE_FWD = 13;
 const TILE_SHAKE = 700, TILE_GONE = 3500;
-const TICK = 1000 / 30, ROUND_TIME = 180, MIN_PLAYERS = 2; // use 1 to test alone
+const TICK = 1000 / 30, ROUND_TIME = 120, MIN_PLAYERS = 2; // use 1 to test alone
 const T0 = Date.now();
+
+// ---------- Skills ----------
+const SKILLS = {
+  punch: { cd: 3000 },
+  dash: { cd: 4000 },
+  superjump: { cd: 5000 },
+  shield: { cd: 8000 },
+};
+const PUNCH_RANGE = 2.6, PUNCH_FORCE = 15;
+const DASH_V = 20, DASH_MS = 250;
+const SUPERJUMP_V = 16;
+const SHIELD_MS = 3000;
+const FRIENDLY_PUNCH = false; // true = you can also punch teammates
 
 const QUESTION_BANK = [
   { q: 'What has keys but cannot open locks?', options: ['Piano', 'Map', 'Door'], answer: 0 },
@@ -62,7 +74,7 @@ const QUESTION_BANK = [
 ];
 
 // ---------- State ----------
-let phase = 'lobby'; // lobby | playing | results
+let phase = 'lobby';
 let players = {};
 let gates = [];
 let tiles = [];
@@ -87,9 +99,8 @@ function buildGates() {
     return { z: COURSE.gateZs[i], q: item.q, options, answer: options.indexOf(correct) };
   });
 }
-const publicGates = () => gates.map(({ z, q, options }) => ({ z, q, options })); // never send answers
+const publicGates = () => gates.map(({ z, q, options }) => ({ z, q, options }));
 
-// Tile states: 0 = solid, 1 = shaking, 2 = gone
 function resetTiles() {
   const T = COURSE.tiles;
   tiles = Array.from({ length: T.rows * T.cols }, () => ({ s: 0, until: 0 }));
@@ -102,7 +113,6 @@ function updateTiles(now) {
 }
 resetTiles();
 
-// What is under the player? Returns null over a pit.
 function surfaceAt(x, z) {
   const hw = COURSE.halfWidth;
   if (Math.abs(x) <= hw) {
@@ -132,20 +142,64 @@ function spawn(p, i) {
   p.facing = 0; p.anim = 'idle'; p.grounded = true; p.launched = false;
   p.checkpointZ = 2; p.gateIndex = 0; p.finished = false;
   p.stunUntil = 0; p.hitUntil = 0; p.spectating = false;
+  p.input = {}; // clear stuck keys
+  p.skillReadyAt = 0; p.skillHeld = false;
+  p.shieldUntil = 0; p.dashUntil = 0; p.punchUntil = 0;
 }
 
-// 🔊 Sound events. Public sounds are heard by nearby players; onlyMe sounds go to one player.
 function sfx(p, type, onlyMe = false) {
   const e = { type, id: p.id, x: +p.x.toFixed(1), z: +p.z.toFixed(1) };
   if (onlyMe) io.to(p.id).emit('sfx', e);
   else io.emit('sfx', e);
 }
 
-function knock(p, now, vx, vy, vz, ms, sound = 'hit') {
+// force = true ignores the shield (used for wrong doors)
+function knock(p, now, vx, vy, vz, ms, sound = 'hit', force = false) {
+  if (!force && now < p.shieldUntil) {
+    p.hitUntil = now + 400;
+    sfx(p, 'block');
+    return;
+  }
   p.vx = vx; p.vy = vy; p.vz = vz;
   p.stunUntil = now + ms; p.hitUntil = now + 400;
-  p.anim = 'tumble'; p.grounded = false; p.launched = false;
+  p.anim = 'tumble'; p.grounded = false; p.launched = false; p.dashUntil = 0;
   if (sound) sfx(p, sound);
+}
+
+// ---------- Skills ----------
+function useSkill(p, now, others) {
+  const sk = SKILLS[p.skill];
+  if (!sk || now < p.skillReadyAt || now < p.stunUntil) return;
+  const fx = Math.sin(p.facing), fz = Math.cos(p.facing);
+
+  if (p.skill === 'punch') {
+    p.punchUntil = now + 250;
+    let hit = false;
+    for (const q of others) {
+      if (q === p || q.finished || (!FRIENDLY_PUNCH && q.team === p.team)) continue;
+      const dx = q.x - p.x, dz = q.z - p.z, d = Math.hypot(dx, dz);
+      if (d > PUNCH_RANGE || Math.abs(q.y - p.y) > 1.5) continue;
+      if (d > 0.01 && (dx * fx + dz * fz) / d < 0.3) continue; // must be in front
+      const nx = d > 0.01 ? dx / d : fx, nz = d > 0.01 ? dz / d : fz;
+      knock(q, now, nx * PUNCH_FORCE, 7, nz * PUNCH_FORCE, 900, 'punch');
+      hit = true;
+    }
+    if (!hit) sfx(p, 'swing');
+  } else if (p.skill === 'dash') {
+    p.vx = fx * DASH_V; p.vz = fz * DASH_V;
+    p.vy = Math.max(p.vy, 2);
+    p.dashUntil = now + DASH_MS;
+    p.grounded = false; p.launched = false;
+    sfx(p, 'dash');
+  } else if (p.skill === 'superjump') {
+    if (!p.grounded) return; // only from the ground (cooldown not used)
+    p.vy = SUPERJUMP_V; p.grounded = false;
+    sfx(p, 'superjump');
+  } else if (p.skill === 'shield') {
+    p.shieldUntil = now + SHIELD_MS;
+    sfx(p, 'shield');
+  }
+  p.skillReadyAt = now + sk.cd;
 }
 
 function startRound() {
@@ -167,9 +221,16 @@ function endRound() {
 }
 
 // ---------- Per-player physics step ----------
-function stepPlayer(p, now, t, dt) {
-  const stunned = now < p.stunUntil;
+function stepPlayer(p, now, t, dt, others) {
   const inp = p.input;
+
+  // Skill: trigger once per key press
+  const pressed = !!inp.skill && !p.skillHeld;
+  p.skillHeld = !!inp.skill;
+  if (pressed && !p.finished) useSkill(p, now, others);
+
+  const stunned = now < p.stunUntil;
+  const dashing = now < p.dashUntil;
 
   let mx = (inp.left ? 1 : 0) - (inp.right ? 1 : 0);
   let mz = (inp.forward ? 1 : 0) - (inp.back ? 1 : 0);
@@ -178,14 +239,16 @@ function stepPlayer(p, now, t, dt) {
 
   if (!stunned) {
     if (p.anim === 'tumble' || p.anim === 'dive') p.anim = 'idle';
-    if (p.launched) {
+    if (dashing) {
+      // keep dash speed
+    } else if (p.launched) {
       p.vx += (mx * SPEED - p.vx) * Math.min(1, 2 * dt);
     } else {
       const k = Math.min(1, (p.grounded ? 12 : 4) * dt);
       p.vx += (mx * SPEED - p.vx) * k;
       p.vz += (mz * SPEED - p.vz) * k;
     }
-    if (len) p.facing = Math.atan2(mx, mz);
+    if (len && !dashing) p.facing = Math.atan2(mx, mz);
 
     if (inp.jump && p.grounded) {
       p.vy = JUMP_V; p.grounded = false;
@@ -200,11 +263,9 @@ function stepPlayer(p, now, t, dt) {
     p.vx *= f; p.vz *= f;
   }
 
-  // Integrate
   p.x += p.vx * dt; p.z += p.vz * dt;
   p.vy -= GRAVITY * dt; p.y += p.vy * dt;
 
-  // Ground check (floor, tiles, discs)
   const surf = surfaceAt(p.x, p.z);
   if (surf && p.y <= 0 && p.y > -0.8 && p.vy <= 0) {
     p.y = 0; p.vy = 0; p.grounded = true; p.launched = false;
@@ -213,13 +274,11 @@ function stepPlayer(p, now, t, dt) {
   }
 
   if (p.grounded) {
-    // Disappearing tiles start shaking when stepped on
     if (surf.type === 'tile' && tiles[surf.i].s === 0) {
       tiles[surf.i].s = 1;
       tiles[surf.i].until = now + TILE_SHAKE;
       sfx(p, 'crack');
     }
-    // Rotating discs carry the player around their center
     if (surf.type === 'disc') {
       const d = surf.d, a = d.speed * dt, c = Math.cos(a), s = Math.sin(a);
       const rx = p.x - d.x, rz = p.z - d.z;
@@ -227,7 +286,6 @@ function stepPlayer(p, now, t, dt) {
       p.z = d.z - rx * s + rz * c;
       p.facing += a;
     }
-    // Bounce pads launch the player up and forward
     for (const pad of COURSE.pads) {
       if (Math.abs(p.z - pad.z) <= pad.depth / 2 && Math.abs(p.x) <= COURSE.halfWidth) {
         p.vy = BOUNCE_V;
@@ -236,20 +294,19 @@ function stepPlayer(p, now, t, dt) {
         sfx(p, 'boing');
       }
     }
-    // Zone checkpoints
     for (const cp of COURSE.checkpoints)
       if (p.z >= cp && cp > p.checkpointZ) p.checkpointZ = cp;
   }
 
-  if (p.y < -20) { // fell in a pit: splash, then respawn at checkpoint
+  if (p.y < -20) {
     sfx(p, 'splash');
     p.x = (Math.random() - 0.5) * 8; p.y = 3; p.z = p.checkpointZ;
-    p.vx = p.vy = p.vz = 0; p.stunUntil = now + 500; p.anim = 'idle'; p.launched = false;
+    p.vx = p.vy = p.vz = 0; p.stunUntil = now + 500; p.anim = 'idle';
+    p.launched = false; p.dashUntil = 0;
   }
 
   // Obstacles
   if (now >= p.hitUntil) {
-    // Spinning sweepers
     for (const s of COURSE.sweepers) {
       const a = t * s.speed, cx = Math.cos(a), cz = Math.sin(a);
       const rx = p.x, rz = p.z - s.z;
@@ -260,7 +317,6 @@ function stepPlayer(p, now, t, dt) {
         knock(p, now, -cz * sign * 14, 7, cx * sign * 14, 900);
       }
     }
-    // Sliding pushers
     for (const pu of COURSE.pushers) {
       const px = Math.sin(t * pu.speed) * pu.range;
       const dx = p.x - px, dz = p.z - pu.z;
@@ -277,7 +333,6 @@ function stepPlayer(p, now, t, dt) {
         }
       }
     }
-    // Pendulum hammers
     const H = COURSE.hammer;
     for (const h of COURSE.hammers) {
       const ang = t * h.speed + h.phase;
@@ -298,9 +353,8 @@ function stepPlayer(p, now, t, dt) {
     const door = Math.max(0, Math.min(COURSE.doorCount - 1, Math.floor((COURSE.halfWidth - p.x) / DOOR_W)));
     if (door === g.answer) {
       if (reveals[p.team][p.gateIndex] === undefined) {
-        reveals[p.team][p.gateIndex] = g.answer; // team reveal
+        reveals[p.team][p.gateIndex] = g.answer;
         scores[p.team] += 2;
-        // Ding for teammates: the door just turned green for them
         for (const q of Object.values(players))
           if (q.team === p.team && q.id !== p.id) io.to(q.id).emit('sfx', { type: 'reveal', id: q.id });
       }
@@ -309,7 +363,7 @@ function stepPlayer(p, now, t, dt) {
       sfx(p, 'correct', true);
     } else {
       p.z = g.z - R - 0.05;
-      knock(p, now, p.vx * 0.3, 5, -12, 1000);
+      knock(p, now, p.vx * 0.3, 5, -12, 1000, 'hit', true); // shield can't save a wrong answer
       io.to(p.id).emit('wrong');
     }
   } else if (!g && !p.finished && p.z >= COURSE.finishZ) {
@@ -320,7 +374,6 @@ function stepPlayer(p, now, t, dt) {
   }
 }
 
-// Simple player-vs-player bumping
 function separate(list) {
   for (let i = 0; i < list.length; i++) {
     for (let j = i + 1; j < list.length; j++) {
@@ -341,7 +394,10 @@ io.on('connection', socket => {
 
   socket.on('join', name => {
     if (players[socket.id]) return;
-    const p = { id: socket.id, name: String(name || 'Player').slice(0, 12), team: pickTeam(), input: {} };
+    const p = {
+      id: socket.id, name: String(name || 'Player').slice(0, 12),
+      team: pickTeam(), input: {}, skill: 'punch',
+    };
     spawn(p, Object.keys(players).length);
     players[socket.id] = p;
     if (phase === 'playing') {
@@ -350,17 +406,26 @@ io.on('connection', socket => {
     }
   });
 
+  socket.on('chooseSkill', s => {
+    const p = players[socket.id];
+    if (p && SKILLS[s] && (phase !== 'playing' || p.spectating)) p.skill = s;
+  });
+
   socket.on('input', i => {
     const p = players[socket.id];
     if (!p || typeof i !== 'object' || !i) return;
     p.input = {
       forward: !!i.forward, back: !!i.back, left: !!i.left,
-      right: !!i.right, jump: !!i.jump, dive: !!i.dive,
+      right: !!i.right, jump: !!i.jump, dive: !!i.dive, skill: !!i.skill,
     };
   });
 
   socket.on('start', () => {
     if (phase === 'lobby' && Object.keys(players).length >= MIN_PLAYERS) startRound();
+  });
+
+  socket.on('endRound', () => {
+    if (phase === 'playing' && players[socket.id]) endRound();
   });
 
   socket.on('disconnect', () => delete players[socket.id]);
@@ -373,7 +438,7 @@ setInterval(() => {
 
   if (phase === 'playing') {
     const active = Object.values(players).filter(p => !p.spectating);
-    active.forEach(p => stepPlayer(p, now, t, dt));
+    active.forEach(p => stepPlayer(p, now, t, dt, active));
     separate(active);
     if (now >= roundEnd || (active.length && active.every(p => p.finished))) endRound();
   } else if (phase === 'results' && now >= resultsUntil) {
@@ -385,10 +450,14 @@ setInterval(() => {
     tiles: tiles.map(tl => tl.s).join(''),
     timeLeft: phase === 'playing' ? Math.max(0, Math.ceil((roundEnd - now) / 1000)) : 0,
     players: Object.values(players).map(p => ({
-      id: p.id, name: p.name, team: p.team,
+      id: p.id, name: p.name, team: p.team, skill: p.skill,
       x: +p.x.toFixed(2), y: +p.y.toFixed(2), z: +p.z.toFixed(2),
       f: +p.facing.toFixed(2),
-      anim: p.anim === 'idle' && p.grounded && Math.hypot(p.vx, p.vz) > 1 ? 'run' : p.anim,
+      anim: now < p.dashUntil ? 'dive'
+        : p.anim === 'idle' && p.grounded && Math.hypot(p.vx, p.vz) > 1 ? 'run' : p.anim,
+      cd: Math.max(0, Math.ceil((p.skillReadyAt - now) / 100) / 10),
+      sh: now < p.shieldUntil,
+      pu: now < p.punchUntil,
       gateIndex: p.gateIndex, finished: p.finished, spectating: p.spectating,
     })),
   });
