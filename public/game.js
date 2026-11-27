@@ -8,7 +8,7 @@ let myId = null, course = null, state = null, gates = [];
 let serverT = 0, serverTAt = 0;
 const avatars = new Map();
 const gateMeshes = [], sweepers = [], pushers = [];
-const hammers = [], discs = [], tileMeshes = [], pads = [];
+const hammers = [], discs = [], tileMeshes = [], pads = [], waves = [];
 const DOOR_COLORS = [0xe74c3c, 0x3498db, 0x9b59b6];
 
 // ---------- Renderer & scene ----------
@@ -211,6 +211,27 @@ function buildCourse() {
     makeLabel('▲ BOING ▲', 8, 1.6, '#39ff14').position.set(0, 4.5, pad.z);
     pads.push({ m, pad, squash: 0 });
   });
+  
+  // 🏊 Swimming pool
+  if (course.pool) {
+    const P = course.pool, len = P.z1 - P.z0, mid = (P.z0 + P.z1) / 2;
+    box(W, 0.6, len, 0x1c6fd1, 0, -3.3, mid);            // pool bottom
+    box(1, 3.6, len, 0xffffff, -hw - 0.5, -1.3, mid);    // side walls
+    box(1, 3.6, len, 0xffffff, hw + 0.5, -1.3, mid);
+    const water = new THREE.Mesh(
+      new THREE.BoxGeometry(W, 2.8, len),
+      new THREE.MeshStandardMaterial({ color: 0x3fb4ff, transparent: true, opacity: 0.55 })
+    );
+    water.position.set(0, -1.6, mid); // water surface at y = -0.2
+    scene.add(water);
+    for (let k = 0; k < P.waveCount; k++) {
+      const w = box(W, 0.8, 1.6, 0xe8f8ff, 0, 0, P.z1);
+      w.material.transparent = true;
+      w.material.opacity = 0.85;
+      waves.push({ m: w, k });
+    }
+    makeLabel('🏊 SWIM! Jump over the waves', 12, 1.6, '#3fb4ff').position.set(0, 4.5, P.z0 - 1);
+  }
 }
 
 // ---------- Characters ----------
@@ -451,6 +472,13 @@ function animate() {
   if (course) hammers.forEach(({ pivot, h }) =>
     (pivot.rotation.z = course.hammer.amp * Math.sin(t * h.speed + h.phase)));
   discs.forEach(({ g, d }) => (g.rotation.y = t * d.speed));
+    if (course && course.pool) {
+    const P = course.pool, len = P.z1 - P.z0;
+    waves.forEach(({ m, k }) => {
+      m.position.z = P.z1 - (((t * P.waveSpeed + k * P.waveGap) % len) + len) % len;
+      m.position.y = Math.sin(time * 6 + k) * 0.08;
+    });
+  }
 
   // Disappearing tiles: shake + red when triggered, hidden when gone
   if (state && state.tiles) {
@@ -489,20 +517,23 @@ function animate() {
     a.fist.position.z += (fistZ - a.fist.position.z) * Math.min(1, 25 * dt);
     a.fist.visible = a.punch || a.fist.position.z > 0.5;
 
-    if (a.anim === 'tumble') inner.rotation.x += dt * 14;
+        if (a.anim === 'tumble') inner.rotation.x += dt * 14;
     else {
+      const tilt = a.anim === 'dive' ? 1.4 : a.anim === 'swim' ? 1.3 : 0;
       inner.rotation.x = wrap(inner.rotation.x);
-      inner.rotation.x += ((a.anim === 'dive' ? 1.4 : 0) - inner.rotation.x) * k;
+      inner.rotation.x += (tilt - inner.rotation.x) * k;
     }
 
     if (a.anim === 'run') {
       inner.position.y = 0.9 + Math.abs(Math.sin(time * 14)) * 0.2;
       inner.rotation.z = Math.sin(time * 14) * 0.12;
+    } else if (a.anim === 'swim') {
+      inner.position.y = 0.5 + Math.sin(time * 5) * 0.08;  // bob on the water
+      inner.rotation.z = Math.sin(time * 8) * 0.3;         // paddling wobble
     } else {
       inner.position.y += ((a.anim === 'dive' ? 0.6 : 0.9) - inner.position.y) * k;
       inner.rotation.z *= 1 - k;
     }
-  }
 
   // Chase camera
   const me = avatars.get(myId);
