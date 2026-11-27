@@ -1,0 +1,419 @@
+import * as THREE from 'three';
+
+const socket = io();
+const $ = id => document.getElementById(id);
+
+let myId = null, course = null, state = null, gates = [];
+let serverT = 0, serverTAt = 0;
+const avatars = new Map();
+const gateMeshes = [], sweepers = [], pushers = [];
+const hammers = [], discs = [], tileMeshes = [], pads = [];
+const DOOR_COLORS = [0xe74c3c, 0x3498db, 0x9b59b6];
+
+// ---------- Renderer & scene ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87d8ff);
+scene.fog = new THREE.Fog(0x87d8ff, 70, 180);
+
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 500);
+camera.position.set(0, 14, -16);
+const camTarget = new THREE.Vector3();
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x88aacc, 1.1));
+const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -30, right: 30, top: 30, bottom: -30, near: 1, far: 120 });
+scene.add(sun, sun.target);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// ---------- Helpers ----------
+const mat = c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.6 });
+
+function box(w, h, d, color, x, y, z) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(color));
+  m.position.set(x, y, z);
+  m.castShadow = m.receiveShadow = true;
+  scene.add(m);
+  return m;
+}
+
+function textTexture(text, bg, fg, w, h) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  if (bg) {
+    g.fillStyle = bg; g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#222'; g.lineWidth = 12; g.strokeRect(0, 0, w, h);
+  }
+  let size = Math.floor(h * 0.55);
+  do { g.font = `bold ${size}px sans-serif`; size -= 2; }
+  while (g.measureText(text).width > w - 30 && size > 10);
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  if (!bg) { g.lineWidth = 6; g.strokeStyle = '#000'; g.strokeText(text, w / 2, h / 2); }
+  g.fillStyle = fg; g.fillText(text, w / 2, h / 2);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeLabel(text, w, h, bg = '#ffffff') {
+  const m = new THREE.Mesh(
+    new THREE.PlaneGeometry(w, h),
+    new THREE.MeshBasicMaterial({ map: textTexture(text, bg, '#222', 1024, Math.round(1024 * h / w)) })
+  );
+  m.rotation.y = Math.PI; // face players (they look down +z)
+  scene.add(m);
+  return m;
+}
+
+function setLabel(m, text, bg) {
+  const { width, height } = m.material.map.image;
+  m.material.map.dispose();
+  m.material.map = textTexture(text, bg, '#222', width, height);
+  m.material.needsUpdate = true;
+}
+
+// ---------- Course ----------
+function buildCourse() {
+  const hw = course.halfWidth, W = hw * 2, doorW = W / course.doorCount;
+
+  const water = new THREE.Mesh(new THREE.PlaneGeometry(800, 800), mat(0x2a8cff));
+  water.rotation.x = -Math.PI / 2;
+  water.position.set(0, -18, course.finishZ / 2);
+  scene.add(water);
+
+  // Solid floor sections (gaps between them are pits)
+  let stripe = 0;
+  for (const [a, b] of course.floors) {
+    for (let z = a; z < b; z += 10) {
+      const len = Math.min(10, b - z);
+      box(W, 1, len, stripe++ % 2 ? 0xffd23f : 0xffe680, 0, -0.5, z + len / 2);
+    }
+  }
+
+  // Finish line + arch
+  for (let x = -hw; x < hw; x++)
+    for (let r = 0; r < 2; r++)
+      box(1, 0.05, 1, (x + r) % 2 ? 0x111111 : 0xffffff, x + 0.5, 0.03, course.finishZ + r + 0.5);
+  box(1, 7, 1, 0xff4fa3, -hw - 0.5, 3.5, course.finishZ);
+  box(1, 7, 1, 0xff4fa3, hw + 0.5, 3.5, course.finishZ);
+  box(W + 2, 1.6, 0.6, 0xff4fa3, 0, 7.5, course.finishZ);
+  makeLabel('🏁 FINISH 🏁', W, 1.6, '#ff4fa3').position.set(0, 7.5, course.finishZ - 0.35);
+
+  // Answer gates
+  course.gateZs.forEach(gz => {
+    const doors = [], labels = [];
+    for (let d = 0; d < course.doorCount; d++) {
+      const cx = hw - doorW * (d + 0.5);
+      const door = box(doorW - 0.8, 4, 0.4, DOOR_COLORS[d], cx, 2, gz);
+      door.material.transparent = true;
+      door.material.opacity = 0.75;
+      doors.push(door);
+      const label = makeLabel('?', doorW - 1.2, 1.4);
+      label.position.set(cx, 2.4, gz - 0.25);
+      labels.push(label);
+    }
+    for (let d = 0; d <= course.doorCount; d++) box(0.8, 5.5, 0.8, 0x444444, hw - d * doorW, 2.75, gz);
+    box(W + 0.8, 0.8, 0.8, 0x444444, 0, 5.9, gz);
+    const qSign = makeLabel(' ', W, 2.2, '#ffb400');
+    qSign.position.set(0, 7.6, gz - 0.1);
+    gateMeshes.push({ doors, labels, qSign });
+  });
+
+  // Spinning sweepers
+  course.sweepers.forEach(s => {
+    const g = new THREE.Group();
+    g.position.set(0, 0, s.z);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.8, 1.6, 16), mat(0x333333));
+    pole.position.y = 0.8;
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(W, 0.5, 0.5), mat(0xff3366));
+    arm.position.y = 0.6;
+    arm.castShadow = true;
+    g.add(pole, arm);
+    scene.add(g);
+    sweepers.push({ g, s });
+  });
+
+  // Sliding pushers
+  course.pushers.forEach(pu => pushers.push({ m: box(3.2, 2, 2.4, 0x7d3cff, 0, 1, pu.z), pu }));
+
+  // 🔨 Pendulum hammers
+  const H = course.hammer;
+  course.hammers.forEach(h => {
+    box(1, H.pivotY + 1, 1, 0x444444, -hw - 1, (H.pivotY + 1) / 2, h.z);
+    box(1, H.pivotY + 1, 1, 0x444444, hw + 1, (H.pivotY + 1) / 2, h.z);
+    box(W + 3, 0.8, 0.8, 0x444444, 0, H.pivotY + 0.6, h.z);
+
+    const pivot = new THREE.Group();
+    pivot.position.set(0, H.pivotY, h.z);
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.3, H.len, 0.3), mat(0x999999));
+    arm.position.y = -H.len / 2;
+    const head = new THREE.Mesh(new THREE.CylinderGeometry(H.r, H.r, 3, 24), mat(0xff7a00));
+    head.rotation.z = Math.PI / 2;
+    head.position.y = -H.len;
+    head.castShadow = true;
+    const cap1 = new THREE.Mesh(new THREE.CylinderGeometry(H.r + 0.1, H.r + 0.1, 0.3, 24), mat(0x222222));
+    cap1.rotation.z = Math.PI / 2;
+    cap1.position.set(1.5, -H.len, 0);
+    const cap2 = cap1.clone();
+    cap2.position.x = -1.5;
+    pivot.add(arm, head, cap1, cap2);
+    scene.add(pivot);
+    hammers.push({ pivot, h });
+  });
+
+  // 🟦 Disappearing tiles
+  const T = course.tiles;
+  for (let r = 0; r < T.rows; r++) {
+    for (let c = 0; c < T.cols; c++) {
+      const x = -hw + T.size * (c + 0.5), z = T.z0 + T.size * (r + 0.5);
+      const color = (r + c) % 2 ? 0x4fd1ff : 0x9be7ff;
+      const m = box(T.size - 0.25, 0.6, T.size - 0.25, color, x, -0.3, z);
+      tileMeshes.push({ m, x, color });
+    }
+  }
+
+  // 🟢 Rotating platforms
+  course.discs.forEach(d => {
+    const g = new THREE.Group();
+    g.position.set(d.x, 0, d.z);
+    const top = new THREE.Mesh(new THREE.CylinderGeometry(d.r, d.r, 0.8, 40), mat(0x5ce65c));
+    top.position.y = -0.4;
+    top.receiveShadow = true;
+    const stripeA = new THREE.Mesh(new THREE.BoxGeometry(d.r * 2 - 0.4, 0.05, 1), mat(0xffffff));
+    stripeA.position.y = 0.02;
+    const stripeB = stripeA.clone();
+    stripeB.rotation.y = Math.PI / 2;
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 1.1, 18, 12), mat(0x666666));
+    stem.position.y = -9.8;
+    g.add(top, stripeA, stripeB, stem);
+    scene.add(g);
+    discs.push({ g, d });
+  });
+
+  // ⬆️ Bounce pads
+  course.pads.forEach(pad => {
+    const m = box(W, 0.3, pad.depth, 0x39ff14, 0, -0.1, pad.z);
+    for (let x = -hw + 2.5; x < hw; x += 5) box(1.2, 0.32, 1.2, 0x1a8f00, x, -0.1, pad.z); // spring markers
+    makeLabel('▲ BOING ▲', 8, 1.6, '#39ff14').position.set(0, 4.5, pad.z);
+    pads.push({ m, pad, squash: 0 });
+  });
+}
+
+// ---------- Characters ----------
+function makeBean(team, name) {
+  const group = new THREE.Group(), inner = new THREE.Group();
+  inner.position.y = 0.9;
+  group.add(inner);
+
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.6, 0.6, 6, 16), mat(team === 'red' ? 0xff4d4d : 0x4d79ff));
+  body.castShadow = true;
+  inner.add(body);
+
+  for (const s of [-1, 1]) {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.15, 12, 12), mat(0xffffff));
+    eye.position.set(s * 0.22, 0.35, 0.5);
+    const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 8), mat(0x111111));
+    pupil.position.z = 0.12;
+    eye.add(pupil);
+    inner.add(eye);
+  }
+
+  const tag = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: textTexture(name, null, '#fff', 256, 64), depthTest: false,
+  }));
+  tag.scale.set(2.4, 0.6, 1);
+  tag.position.y = 2.4;
+  group.add(tag);
+
+  scene.add(group);
+  return { group, inner, target: new THREE.Vector3(), f: 0, anim: 'idle' };
+}
+
+function syncAvatars() {
+  const seen = new Set();
+  for (const p of state.players) {
+    seen.add(p.id);
+    let a = avatars.get(p.id);
+    if (!a) { a = makeBean(p.team, p.name); avatars.set(p.id, a); a.group.position.set(p.x, p.y, p.z); }
+    a.target.set(p.x, p.y, p.z);
+    if (a.group.position.distanceTo(a.target) > 8) a.group.position.copy(a.target); // respawn snap
+    a.f = p.f;
+    a.anim = p.anim;
+    a.group.visible = state.phase !== 'lobby' && !p.spectating;
+  }
+  for (const [id, a] of avatars) if (!seen.has(id)) { scene.remove(a.group); avatars.delete(id); }
+}
+
+// ---------- Lobby ----------
+$('join').onclick = () => {
+  socket.emit('join', $('name').value.trim() || 'Player');
+  $('join').style.display = 'none';
+  $('name').style.display = 'none';
+  $('start').style.display = 'inline-block';
+};
+$('start').onclick = () => socket.emit('start');
+
+// ---------- Network ----------
+socket.on('welcome', d => { myId = d.id; if (!course) { course = d.course; buildCourse(); } });
+socket.on('roundStart', d => {
+  gates = d.gates;
+  gates.forEach((g, gi) => {
+    const gm = gateMeshes[gi];
+    if (!gm) return;
+    setLabel(gm.qSign, g.q, '#ffb400');
+    g.options.forEach((opt, d2) => setLabel(gm.labels[d2], `${'ABC'[d2]}: ${opt}`, '#ffffff'));
+  });
+});
+socket.on('state', s => {
+  state = s;
+  serverT = s.t;
+  serverTAt = performance.now();
+  syncAvatars();
+  updateUI();
+});
+socket.on('wrong', () => {
+  $('flash').style.opacity = 0.5;
+  setTimeout(() => ($('flash').style.opacity = 0), 150);
+});
+
+// ---------- Input ----------
+const keys = { forward: false, back: false, left: false, right: false, jump: false, dive: false };
+const keyMap = {
+  KeyW: 'forward', ArrowUp: 'forward', KeyS: 'back', ArrowDown: 'back',
+  KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right',
+  Space: 'jump', ShiftLeft: 'dive', ShiftRight: 'dive',
+};
+function setKey(e, val) {
+  const k = keyMap[e.code];
+  if (!k || document.activeElement.tagName === 'INPUT') return;
+  e.preventDefault();
+  if (keys[k] !== val) { keys[k] = val; socket.emit('input', keys); }
+}
+addEventListener('keydown', e => setKey(e, true));
+addEventListener('keyup', e => setKey(e, false));
+
+// ---------- UI ----------
+const escapeHtml = s => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function updateUI() {
+  const me = state.players.find(p => p.id === myId);
+  $('red').textContent = `🔴 Red: ${state.scores.red}`;
+  $('blue').textContent = `🔵 Blue: ${state.scores.blue}`;
+  $('lobby').style.display = state.phase === 'lobby' || !me ? 'flex' : 'none';
+  $('players').innerHTML = state.players
+    .map(p => `<div style="color:${p.team === 'red' ? '#ff6b6b' : '#6b8cff'}">${escapeHtml(p.name)}</div>`).join('');
+
+  const q = $('question');
+  if (state.phase === 'playing') {
+    $('status').textContent = `⏱ ${state.timeLeft}s`;
+    if (!me || me.spectating) q.textContent = 'Spectating: you will join next round';
+    else if (me.finished) q.textContent = '🏁 Finished! Cheer on your team!';
+    else if (gates[me.gateIndex]) q.textContent = `Gate ${me.gateIndex + 1}: ${gates[me.gateIndex].q}`;
+    else q.textContent = 'Run to the finish line! 🏁';
+  } else if (state.phase === 'results') {
+    $('status').textContent = 'Round over';
+    q.textContent = state.winner === 'tie' ? "It's a tie!" : `${state.winner.toUpperCase()} team wins! 🏆`;
+  } else {
+    $('status').textContent = 'Lobby';
+    q.textContent = 'Waiting for players...';
+  }
+
+  const team = me && me.team;
+  gateMeshes.forEach((gm, gi) => gm.doors.forEach((door, d) =>
+    door.material.color.setHex(team && state.reveals[team][gi] === d ? 0x2ecc71 : DOOR_COLORS[d])));
+}
+
+// ---------- Render loop ----------
+const clock = new THREE.Clock();
+const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05), time = clock.elapsedTime;
+
+  // Obstacles follow server time so everyone sees the same positions
+  const t = serverT + (performance.now() - serverTAt) / 1000;
+  sweepers.forEach(({ g, s }) => (g.rotation.y = -t * s.speed));
+  pushers.forEach(({ m, pu }) => (m.position.x = Math.sin(t * pu.speed) * pu.range));
+  if (course) hammers.forEach(({ pivot, h }) =>
+    (pivot.rotation.z = course.hammer.amp * Math.sin(t * h.speed + h.phase)));
+  discs.forEach(({ g, d }) => (g.rotation.y = t * d.speed));
+
+  // Disappearing tiles: shake + red when triggered, hidden when gone
+  if (state && state.tiles) {
+    tileMeshes.forEach((tm, i) => {
+      const s = state.tiles[i];
+      tm.m.visible = s !== '2';
+      if (s === '1') {
+        tm.m.material.color.setHex(0xff5533);
+        tm.m.position.x = tm.x + (Math.random() - 0.5) * 0.2;
+      } else {
+        tm.m.material.color.setHex(tm.color);
+        tm.m.position.x = tm.x;
+      }
+    });
+  }
+
+  // Bounce pads squash when someone lands on them
+  pads.forEach(pd => {
+    for (const a of avatars.values()) {
+      const p = a.group.position;
+      if (a.group.visible && Math.abs(p.z - pd.pad.z) < pd.pad.depth / 2 + 0.5 && p.y < 0.6) pd.squash = 1;
+    }
+    pd.squash *= Math.exp(-8 * dt);
+    pd.m.scale.y = 1 - 0.6 * pd.squash;
+  });
+
+  // Characters: smooth interpolation + animations
+  const k = 1 - Math.exp(-15 * dt);
+  for (const a of avatars.values()) {
+    a.group.position.lerp(a.target, k);
+    a.group.rotation.y += wrap(a.f - a.group.rotation.y) * k;
+    const inner = a.inner;
+
+    if (a.anim === 'tumble') inner.rotation.x += dt * 14;
+    else {
+      inner.rotation.x = wrap(inner.rotation.x);
+      inner.rotation.x += ((a.anim === 'dive' ? 1.4 : 0) - inner.rotation.x) * k;
+    }
+
+    if (a.anim === 'run') {
+      inner.position.y = 0.9 + Math.abs(Math.sin(time * 14)) * 0.2;
+      inner.rotation.z = Math.sin(time * 14) * 0.12;
+    } else {
+      inner.position.y += ((a.anim === 'dive' ? 0.6 : 0.9) - inner.position.y) * k;
+      inner.rotation.z *= 1 - k;
+    }
+  }
+
+  // Chase camera
+  const me = avatars.get(myId);
+  let lookX = 0, lookY = 0, lookZ = 12;
+  if (me && me.group.visible) {
+    const p = me.group.position, py = Math.max(p.y, -5);
+    camTarget.set(p.x, py + 7, p.z - 11);
+    lookX = p.x; lookY = py + 1.5; lookZ = p.z + 8;
+  } else {
+    camTarget.set(0, 14, -16);
+  }
+  camera.position.lerp(camTarget, 1 - Math.exp(-6 * dt));
+  camera.lookAt(lookX, lookY, lookZ);
+  sun.position.set(lookX + 15, 40, lookZ - 18);
+  sun.target.position.set(lookX, 0, lookZ - 8);
+
+  renderer.render(scene, camera);
+}
+animate();
