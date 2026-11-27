@@ -12,7 +12,6 @@ const COURSE = {
   halfWidth: 10,
   finishZ: 300,
   doorCount: 3,
-  // Solid floor sections. The gap 276-294 is the swimming pool.
   floors: [[-4, 80], [104, 145], [185, 216], [228, 276], [294, 316]],
   gateZs: [35, 115, 195],
   checkpoints: [107, 188, 232, 272],
@@ -36,7 +35,6 @@ const COURSE = {
     { x: -2, z: 179, r: 5.5, speed: 1.3 },
   ],
   pads: [{ z: 213, depth: 4 }],
-  // 🏊 Swimming pool
   pool: { z0: 276, z1: 294, y: -0.7, current: 3, waveSpeed: 6, waveGap: 9, waveCount: 2 },
 };
 const DOOR_W = (COURSE.halfWidth * 2) / COURSE.doorCount;
@@ -49,21 +47,28 @@ const R = 0.6, SPEED = 8, JUMP_V = 9, GRAVITY = 25, DIVE_V = 13;
 const SWIM_SPEED = 4.5, SWIM_JUMP = 7;
 const BOUNCE_V = 17, BOUNCE_FWD = 13;
 const TILE_SHAKE = 700, TILE_GONE = 3500;
-const TICK = 1000 / 30, ROUND_TIME = 120, MIN_PLAYERS = 1; // use 1 to test alone
+const TICK = 1000 / 30, ROUND_TIME = 120, MIN_PLAYERS = 2; // use 1 to test alone
+const MAX_PLAYERS = 16;
 const T0 = Date.now();
 
 // ---------- Skills ----------
 const SKILLS = {
   punch: { cd: 3000 },
   dash: { cd: 4000 },
-  superjump: { cd: 5000 },
+  bomb: { cd: 5000 },
   shield: { cd: 8000 },
 };
 const PUNCH_RANGE = 2.6, PUNCH_FORCE = 15;
 const DASH_V = 20, DASH_MS = 250;
-const SUPERJUMP_V = 16;
 const SHIELD_MS = 3000;
-const FRIENDLY_PUNCH = false;
+const FRIENDLY_PUNCH = false; // true = punches and bombs also hit teammates
+
+// 💣 Bomb settings
+const BOMB_THROW_V = 12;   // forward throw speed
+const BOMB_UP_V = 8;       // upward throw speed (arc height)
+const BOMB_FUSE = 1200;    // ms until it explodes
+const BOMB_RADIUS = 4;     // blast radius
+const BOMB_FORCE = 16;     // knockback strength
 
 const QUESTION_BANK = [
   { q: 'What has keys but cannot open locks?', options: ['Piano', 'Map', 'Door'], answer: 0 },
@@ -83,6 +88,8 @@ let phase = 'lobby';
 let players = {};
 let gates = [];
 let tiles = [];
+let bombs = [];
+let bombSeq = 0;
 let scores = { red: 0, blue: 0 };
 let reveals = { red: {}, blue: {} };
 let finishOrder = [];
@@ -118,7 +125,6 @@ function updateTiles(now) {
 }
 resetTiles();
 
-// Wave position (same formula on the client)
 const waveZ = (k, t) => POOL.z1 - (((t * POOL.waveSpeed + k * POOL.waveGap) % POOL_LEN) + POOL_LEN) % POOL_LEN;
 
 function surfaceAt(x, z) {
@@ -146,7 +152,8 @@ function pickTeam() {
 }
 
 function spawn(p, i) {
-  p.x = COURSE.halfWidth - 2 - (i % 8) * 2.2; p.y = 0; p.z = 2;
+  p.x = COURSE.halfWidth - 2 - (i % 8) * 2.2; p.y = 0;
+  p.z = 2 - (Math.floor(i / 8) % 3) * 2;
   p.vx = p.vy = p.vz = 0;
   p.facing = 0; p.anim = 'idle'; p.grounded = true; p.launched = false;
   p.checkpointZ = 2; p.gateIndex = 0; p.finished = false;
@@ -200,10 +207,17 @@ function useSkill(p, now, others) {
     p.dashUntil = now + DASH_MS;
     p.grounded = false; p.launched = false;
     sfx(p, 'dash');
-  } else if (p.skill === 'superjump') {
-    if (!p.grounded) return;
-    p.vy = SUPERJUMP_V; p.grounded = false;
-    sfx(p, 'superjump');
+  } else if (p.skill === 'bomb') {
+    p.punchUntil = now + 250; // reuse the arm-swing animation
+    bombs.push({
+      id: ++bombSeq, owner: p.id, team: p.team,
+      x: p.x + fx * 0.8, y: p.y + 1.4, z: p.z + fz * 0.8,
+      vx: fx * BOMB_THROW_V + p.vx * 0.3,
+      vy: BOMB_UP_V,
+      vz: fz * BOMB_THROW_V + p.vz * 0.3,
+      explodeAt: now + BOMB_FUSE,
+    });
+    sfx(p, 'throw');
   } else if (p.skill === 'shield') {
     p.shieldUntil = now + SHIELD_MS;
     sfx(p, 'shield');
@@ -211,10 +225,48 @@ function useSkill(p, now, others) {
   p.skillReadyAt = now + sk.cd;
 }
 
+// ---------- Bombs ----------
+function explode(b, now, list) {
+  io.emit('explode', { x: +b.x.toFixed(2), y: +b.y.toFixed(2), z: +b.z.toFixed(2) });
+  io.emit('sfx', { type: 'boom', id: null, x: +b.x.toFixed(1), z: +b.z.toFixed(1) });
+  for (const q of list) {
+    if (q.finished) continue;
+    if (!FRIENDLY_PUNCH && q.team === b.team && q.id !== b.owner) continue; // teammates safe
+    const dx = q.x - b.x, dy = q.y + 0.9 - b.y, dz = q.z - b.z;
+    const d = Math.hypot(dx, dy, dz);
+    if (d > BOMB_RADIUS) continue;
+    const hd = Math.hypot(dx, dz);
+    const a = Math.random() * Math.PI * 2;
+    const nx = hd > 0.1 ? dx / hd : Math.cos(a), nz = hd > 0.1 ? dz / hd : Math.sin(a);
+    const s = 1 - (d / BOMB_RADIUS) * 0.5; // closer = stronger
+    knock(q, now, nx * BOMB_FORCE * s, 6 + 6 * s, nz * BOMB_FORCE * s, 1100, 'hit');
+  }
+}
+
+function updateBombs(now, dt, list) {
+  for (let i = bombs.length - 1; i >= 0; i--) {
+    const b = bombs[i];
+    b.vy -= GRAVITY * dt;
+    b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt;
+
+    const surf = surfaceAt(b.x, b.z);
+    const groundY = (surf && surf.type === 'water' ? POOL.y : 0) + 0.3;
+    if (surf && b.y <= groundY && b.y > groundY - 0.8 && b.vy <= 0) {
+      b.y = groundY; b.vy = 0;
+      const f = Math.max(0, 1 - 6 * dt); // roll and slow down
+      b.vx *= f; b.vz *= f;
+    }
+
+    if (now >= b.explodeAt) { explode(b, now, list); bombs.splice(i, 1); }
+    else if (b.y < -20) bombs.splice(i, 1); // fell off the course
+  }
+}
+
 function startRound() {
   phase = 'playing';
   gates = buildGates();
   resetTiles();
+  bombs = [];
   scores = { red: 0, blue: 0 };
   reveals = { red: {}, blue: {} };
   finishOrder = []; winner = null;
@@ -225,6 +277,7 @@ function startRound() {
 
 function endRound() {
   phase = 'results';
+  bombs = [];
   resultsUntil = Date.now() + 6000;
   winner = scores.red > scores.blue ? 'red' : scores.blue > scores.red ? 'blue' : 'tie';
 }
@@ -273,13 +326,11 @@ function stepPlayer(p, now, t, dt, others) {
     p.vx *= f; p.vz *= f;
   }
 
-  // 🌊 Side current in the pool
   if (p.wet) p.x += POOL.current * Math.sin(t * 0.7) * dt;
 
   p.x += p.vx * dt; p.z += p.vz * dt;
   p.vy -= GRAVITY * dt; p.y += p.vy * dt;
 
-  // Pool walls
   if (p.z >= POOL.z0 && p.z <= POOL.z1 && p.y < 0.5)
     p.x = Math.max(-(hw - R), Math.min(hw - R, p.x));
 
@@ -292,7 +343,6 @@ function stepPlayer(p, now, t, dt, others) {
     p.grounded = false;
   }
 
-  // Swimming state
   p.swimming = p.grounded && inWater;
   if (p.swimming && !p.wet) { p.wet = true; sfx(p, 'plop'); }
   if (!inWater) p.wet = false;
@@ -369,7 +419,6 @@ function stepPlayer(p, now, t, dt, others) {
         knock(p, now, dir * 18, 9, dz * 2, 1000, 'thwack');
       }
     }
-    // 🌊 Waves: jump over them or get tossed back
     if (p.wet && p.y < -0.3) {
       for (let k = 0; k < POOL.waveCount; k++) {
         if (Math.abs(p.z - waveZ(k, t)) < 0.8) {
@@ -427,6 +476,7 @@ io.on('connection', socket => {
 
   socket.on('join', name => {
     if (players[socket.id]) return;
+    if (Object.keys(players).length >= MAX_PLAYERS) return socket.emit('full', MAX_PLAYERS);
     const p = {
       id: socket.id, name: String(name || 'Player').slice(0, 12),
       team: pickTeam(), input: {}, skill: 'punch',
@@ -473,6 +523,7 @@ setInterval(() => {
     const active = Object.values(players).filter(p => !p.spectating);
     active.forEach(p => stepPlayer(p, now, t, dt, active));
     separate(active);
+    updateBombs(now, dt, active);
     if (now >= roundEnd || (active.length && active.every(p => p.finished))) endRound();
   } else if (phase === 'results' && now >= resultsUntil) {
     phase = 'lobby';
@@ -481,6 +532,10 @@ setInterval(() => {
   io.emit('state', {
     t, phase, winner, scores, reveals,
     tiles: tiles.map(tl => tl.s).join(''),
+    bombs: bombs.map(b => ({
+      id: b.id, x: +b.x.toFixed(2), y: +b.y.toFixed(2), z: +b.z.toFixed(2),
+      l: Math.max(0, b.explodeAt - now),
+    })),
     timeLeft: phase === 'playing' ? Math.max(0, Math.ceil((roundEnd - now) / 1000)) : 0,
     players: Object.values(players).map(p => ({
       id: p.id, name: p.name, team: p.team, skill: p.skill,
