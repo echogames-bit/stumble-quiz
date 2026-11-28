@@ -27,67 +27,8 @@
     #skillHud small { font-size:13px; font-weight:bold; color:#222; }
     #skillHud.cooling { background:#888; }
   
-  <div id="touchControls">
-  <div id="joystick"><div id="stick"></div></div>
-  <div id="touchButtons">
-    <button id="btnJump">⤒<small>Jump</small></button>
-    <button id="btnDive">🤿<small>Dive</small></button>
-  </div>
-  <button id="btnMute">🔊</button>
-</div>
-<div id="rotateMsg">📱↻ Please rotate your phone to landscape</div>
-
-    #touchControls, #rotateMsg { display: none; }
-
-body.touch #touchControls { display: block; }
-body.touch canvas { touch-action: none; }   /* no scroll/zoom on the game */
-body.touch { -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
-
-#joystick {
-  position: fixed;
-  left: calc(24px + env(safe-area-inset-left));
-  bottom: calc(24px + env(safe-area-inset-bottom));
-  width: 130px; height: 130px; border-radius: 50%;
-  background: rgba(255,255,255,0.25); border: 2px solid rgba(255,255,255,0.6);
-  touch-action: none; z-index: 20;
-}
-#stick {
-  position: absolute; left: 40px; top: 40px; width: 50px; height: 50px;
-  border-radius: 50%; background: rgba(255,255,255,0.85); pointer-events: none;
-}
-#touchButtons {
-  position: fixed;
-  right: calc(24px + env(safe-area-inset-right));
-  bottom: calc(24px + env(safe-area-inset-bottom));
-  display: flex; gap: 14px; z-index: 20;
-}
-#touchButtons button, #btnMute {
-  width: 72px; height: 72px; border-radius: 50%; border: none;
-  font-size: 26px; background: rgba(255,255,255,0.8);
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
-  touch-action: manipulation;
-}
-#touchButtons small { font-size: 11px; }
-#touchButtons button.active { background: #ffd23f; transform: scale(0.92); }
-#btnMute { position: fixed; top: calc(10px + env(safe-area-inset-top)); right: 10px;
-  width: 44px; height: 44px; font-size: 20px; z-index: 20; }
-
-/* Put the existing skill button above the jump/dive buttons */
-body.touch #skillHud { right: calc(24px + env(safe-area-inset-right)); bottom: 120px; }
-
-/* Readable question text on phones */
-body.touch #question { font-size: clamp(16px, 4.5vw, 22px); padding: 6px 12px; }
-
-/* Ask for landscape on small portrait screens */
-@media (orientation: portrait) and (max-width: 700px) {
-  body.touch #rotateMsg {
-    display: flex; position: fixed; inset: 0; z-index: 50;
-    align-items: center; justify-content: center; text-align: center;
-    background: rgba(0,0,0,0.8); color: #fff; font-size: 22px; padding: 20px;
-  }
-}
   
-  
+
   </style>
   <script type="importmap">
     { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
@@ -101,7 +42,7 @@ body.touch #question { font-size: clamp(16px, 4.5vw, 22px); padding: 6px 12px; }
     <div id="skillHud"></div>
 
   <div id="lobby">
-    <h1>Welcome to Echo Team Game ! </h1>
+    <h1>Welcome to Echo Team Game ! Run and answer the questions !</h1>
     <input id="name" placeholder="Your name" maxlength="12">
     <button id="join">Join</button>
     <p style="margin:4px 0 0">Choose your skill:</p>
