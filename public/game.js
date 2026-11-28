@@ -3,6 +3,7 @@ import { play, unlockAudio, toggleMute } from './sound.js';
 
 const socket = io();
 const $ = id => document.getElementById(id);
+const IS_TOUCH = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
 
 let myId = null, course = null, state = null, gates = [];
 let serverT = 0, serverTAt = 0;
@@ -13,32 +14,37 @@ const bombMeshes = new Map(), explosions = [];
 const DOOR_COLORS = [0xe74c3c, 0x3498db, 0x9b59b6];
 
 // ---------- Renderer & scene ----------
-const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const renderer = new THREE.WebGLRenderer({ antialias: !IS_TOUCH, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, IS_TOUCH ? 1.5 : 2));
 renderer.setSize(innerWidth, innerHeight);
-renderer.shadowMap.enabled = true;
+renderer.shadowMap.enabled = !IS_TOUCH;          // shadows off on phones
 document.body.prepend(renderer.domElement);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x87d8ff);
-scene.fog = new THREE.Fog(0x87d8ff, 70, 180);
+scene.fog = IS_TOUCH
+  ? new THREE.Fog(0x87d8ff, 50, 120)             // shorter view distance on phones
+  : new THREE.Fog(0x87d8ff, 70, 180);
 
-const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 500);
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, IS_TOUCH ? 150 : 500);
 camera.position.set(0, 14, -16);
 const camTarget = new THREE.Vector3();
 
 scene.add(new THREE.HemisphereLight(0xffffff, 0x88aacc, 1.1));
 const sun = new THREE.DirectionalLight(0xffffff, 1.6);
-sun.castShadow = true;
+sun.castShadow = !IS_TOUCH;
 sun.shadow.mapSize.set(2048, 2048);
 Object.assign(sun.shadow.camera, { left: -30, right: 30, top: 30, bottom: -30, near: 1, far: 120 });
 scene.add(sun, sun.target);
 
-addEventListener('resize', () => {
+function onResize() {
   camera.aspect = innerWidth / innerHeight;
+  camera.fov = camera.aspect < 1 ? 75 : 60;      // wider view in portrait
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
-});
+}
+addEventListener('resize', onResize);
+addEventListener('orientationchange', () => setTimeout(onResize, 200));
 
 // ---------- Helpers ----------
 const mat = c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.6 });
@@ -86,6 +92,76 @@ function setLabel(m, text, bg) {
   m.material.map = textTexture(text, bg, '#222', width, height);
   m.material.needsUpdate = true;
 }
+
+function setInputs(patch) {
+  let changed = false;
+  for (const k in patch) if (keys[k] !== patch[k]) { keys[k] = patch[k]; changed = true; }
+  if (changed) socket.emit('input', keys);
+}
+
+// ---------- Touch controls ----------
+const IS_TOUCH = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+
+function initTouchControls() {
+  document.body.classList.add('touch');
+
+  // Joystick -> forward/back/left/right
+  const joy = $('joystick'), stick = $('stick');
+  const MAX = 45, DEAD = 0.35;
+  let activeId = null, cx = 0, cy = 0;
+
+  const moveStick = (dx, dy) => {
+    const len = Math.hypot(dx, dy), cl = Math.min(len, MAX);
+    const nx = len ? (dx / len) * cl : 0, ny = len ? (dy / len) * cl : 0;
+    stick.style.transform = `translate(${nx}px, ${ny}px)`;
+    const ax = nx / MAX, ay = ny / MAX;
+    setInputs({ forward: ay < -DEAD, back: ay > DEAD, left: ax < -DEAD, right: ax > DEAD });
+  };
+
+  joy.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    activeId = e.pointerId;
+    joy.setPointerCapture(e.pointerId);
+    const r = joy.getBoundingClientRect();
+    cx = r.left + r.width / 2; cy = r.top + r.height / 2;
+    moveStick(e.clientX - cx, e.clientY - cy);
+  });
+  joy.addEventListener('pointermove', e => {
+    if (e.pointerId === activeId) moveStick(e.clientX - cx, e.clientY - cy);
+  });
+  const endStick = e => {
+    if (e.pointerId !== activeId) return;
+    activeId = null;
+    moveStick(0, 0);
+  };
+  joy.addEventListener('pointerup', endStick);
+  joy.addEventListener('pointercancel', endStick);
+
+  // Hold buttons -> jump / dive (same as holding Space / Shift)
+  const holdButton = (id, key) => {
+    const b = $(id);
+    const down = e => { e.preventDefault(); b.setPointerCapture(e.pointerId); b.classList.add('active'); setInputs({ [key]: true }); };
+    const up = () => { b.classList.remove('active'); setInputs({ [key]: false }); };
+    b.addEventListener('pointerdown', down);
+    b.addEventListener('pointerup', up);
+    b.addEventListener('pointercancel', up);
+  };
+  holdButton('btnJump', 'jump');
+  holdButton('btnDive', 'dive');
+
+  // Mute button (replaces the M key)
+  $('btnMute').addEventListener('click', () => {
+    $('btnMute').textContent = toggleMute() ? '🔇' : '🔊';
+  });
+
+  // Touch-friendly help text
+  $('help').textContent = 'Joystick = move · ⤒ = jump · 🤿 = dive · Tap skill icon · 🔊 = mute';
+
+  // Block long-press menus on the game
+  addEventListener('contextmenu', e => e.preventDefault());
+}
+
+if (IS_TOUCH) initTouchControls();
 
 // ---------- Course ----------
 function buildCourse() {
@@ -470,7 +546,7 @@ function updateUI() {
       hud.style.display = 'flex';
       hud.innerHTML = me.cd > 0
         ? `${info.icon}<small>${me.cd.toFixed(1)}s</small>`
-        : `${info.icon}<small>Press E</small>`;
+        : `${info.icon}<small>${IS_TOUCH ? 'Tap' : 'Press E'}</small>`;
       hud.classList.toggle('cooling', me.cd > 0);
       if (lastCd > 0 && me.cd === 0) play('ready');
       lastCd = me.cd;
