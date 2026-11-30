@@ -226,14 +226,13 @@ function buildCourse() {
 }
 
 // ---------- Characters ----------
-function makeBean(team, name) {
+function makeBean(color, name, guardian) {
   const group = new THREE.Group(), inner = new THREE.Group();
   inner.position.y = 0.9;
   group.add(inner);
 
-  // 🛡️ Guardians are gold
-  const bodyColor = team === 'red' ? 0xff4d4d : team === 'guardian' ? 0xffd700 : 0x4d79ff;
-  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.6, 0.6, 6, 16), mat(bodyColor));
+  // 🎨 Color comes from the server (gold for guardians)
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.6, 0.6, 6, 16), mat(color ?? 0x4d79ff));
   body.castShadow = true;
   inner.add(body);
 
@@ -246,9 +245,8 @@ function makeBean(team, name) {
     inner.add(eye);
   }
 
-  // 🛡️ Guardians get a shield emoji before their name
   const tag = new THREE.Sprite(new THREE.SpriteMaterial({
-    map: textTexture(team === 'guardian' ? `🛡️ ${name}` : name, null, '#fff', 256, 64),
+    map: textTexture(guardian ? `🛡️ ${name}` : name, null, '#fff', 256, 64),
     depthTest: false,
   }));
   tag.scale.set(2.4, 0.6, 1);
@@ -278,14 +276,14 @@ function syncAvatars() {
   for (const p of state.players) {
     seen.add(p.id);
     let a = avatars.get(p.id);
-    if (!a) { a = makeBean(p.team, p.name); avatars.set(p.id, a); a.group.position.set(p.x, p.y, p.z); }
+    if (!a) { a = makeBean(p.color, p.name, p.guardian); avatars.set(p.id, a); a.group.position.set(p.x, p.y, p.z); }
     a.target.set(p.x, p.y, p.z);
     if (a.group.position.distanceTo(a.target) > 8) a.group.position.copy(a.target);
     a.f = p.f;
     a.anim = p.anim;
     a.punch = p.pu;
     a.sh = p.sh;
-       a.group.visible = state.phase !== 'lobby' && !p.spectating && !p.watching;
+    a.group.visible = state.phase !== 'lobby' && !p.spectating && !p.watching;
   }
   for (const [id, a] of avatars) if (!seen.has(id)) { scene.remove(a.group); avatars.delete(id); }
 }
@@ -362,7 +360,7 @@ $('join').onclick = () => {
   $('start').style.display = 'none'; // shown only to syahirah via 'role'
 };
 $('start').onclick = () => socket.emit('start');
-if ($('endRound')) $('endRound').onclick = () => socket.emit('endRound');
+if ($('endRound')) $('endRound').onclick = () => { socket.emit('endRound'); $('endRound').blur(); };
 
 socket.on('role', r => {
   amHost = !!r.host;
@@ -371,6 +369,7 @@ socket.on('role', r => {
   if (pick) pick.style.display = r.guardian ? 'none' : '';
 });
 socket.on('notHost', () => alert('Only Syahirah can start the round!'));
+socket.on('needPlayers', n => alert(`Need at least ${n} players to start.`));
 
 // ---------- Input ----------
 const keys = { forward: false, back: false, left: false, right: false, jump: false, dive: false, skill: false };
@@ -411,7 +410,7 @@ addEventListener('keydown', e => {
     const m = toggleMute();
     $('help').textContent = m
       ? '🔇 Sound off (press M to turn on)'
-      : 'WASD / Arrows = move · Space = jump · Shift = dive · E = skill · M = mute';
+      : 'WASD / Arrows = move · Space = jump · Shift = dive · E = skill · Q = switch view · M = mute';
   }
 });
 
@@ -456,6 +455,7 @@ socket.on('welcome', d => { myId = d.id; if (!course) { course = d.course; build
 
 socket.on('roundStart', d => {
   gates = d.gates;
+  spectateId = null;
   gates.forEach((g, gi) => {
     const gm = gateMeshes[gi];
     if (!gm) return;
@@ -473,13 +473,13 @@ socket.on('state', s => {
   syncAvatars();
   syncBombs();
   updateUI();
-if (amWatching()) pickSpectate(0); // 👀 switch automatically if the target finishes or leaves
+  if (amWatching()) pickSpectate(0); // switch automatically if the target finishes or leaves
   if (s.phase === 'results' && lastPhase === 'playing') {
-    const me = s.players.find(p => p.id === myId);
-
-    // 🛡️ Guardians have no team, so they get a neutral sound
-    if (s.winner === 'tie' || (me && me.guardian)) play('finish');
-    else play(me && me.team === s.winner ? 'win' : 'lose');
+    const mine = (s.results || []).find(r => r.id === myId);
+    if (!mine) play('finish');                 // guardians / spectators
+    else if (mine.place === 1) play('win');    // 🥇 No. 1
+    else if (mine.finished) play('finish');
+    else play('lose');
   }
   lastPhase = s.phase;
 });
@@ -499,7 +499,7 @@ socket.on('wrong', () => {
 
 socket.on('sfx', e => {
   if (e.id === myId) return play(e.type);
-   const me = avatars.get(amWatching() && spectateId ? spectateId : myId);
+  const me = avatars.get(amWatching() && spectateId ? spectateId : myId);
   if (!me || !me.group.visible) return;
   const d = Math.hypot(e.x - me.group.position.x, e.z - me.group.position.z);
   if (d < 30) play(e.type, 0.6 * (1 - d / 30));
@@ -507,22 +507,49 @@ socket.on('sfx', e => {
 
 // ---------- UI ----------
 const escapeHtml = s => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const teamColor = t => (t === 'red' ? '#ff6b6b' : t === 'guardian' ? '#ffd700' : '#6b8cff');
+const cssColor = c => '#' + (c ?? 0xffffff).toString(16).padStart(6, '0');
+
+// 🏆 Leaderboard box (created by code, no HTML changes needed)
+const board = document.createElement('div');
+Object.assign(board.style, {
+  position: 'fixed', top: '50%', left: '50%', transform: 'translate(-50%, -50%)',
+  background: 'rgba(0,0,0,0.8)', color: '#fff', padding: '20px 30px', borderRadius: '16px',
+  font: 'bold 18px sans-serif', minWidth: '320px', zIndex: 50, display: 'none',
+});
+document.body.appendChild(board);
+
+function renderLeaderboard() {
+  const list = state.results || [];
+  const medal = i => ['🥇', '🥈', '🥉'][i] || `#${i + 1}`;
+  board.innerHTML = `<div style="font-size:26px;text-align:center;margin-bottom:12px">🏆 Final Results</div>` +
+    (list.length ? list.map((r, i) => `
+      <div style="display:flex;align-items:center;gap:10px;margin:6px 0;${r.id === myId ? 'background:rgba(255,255,255,0.15);border-radius:8px;' : ''}padding:4px 8px">
+        <span style="width:40px">${medal(i)}</span>
+        <span style="width:16px;height:16px;border-radius:50%;background:${cssColor(r.color)};border:2px solid #fff"></span>
+        <span style="flex:1">${escapeHtml(r.name)}</span>
+        <small>${r.finished ? '🏁 Finished' : `Gate ${r.gate}/${gates.length}`}</small>
+      </div>`).join('')
+    : '<div style="text-align:center">No runners this round</div>');
+}
 
 function updateUI() {
   const me = state.players.find(p => p.id === myId);
-  $('red').textContent = `🔴 Red: ${state.scores.red}`;
-  $('blue').textContent = `🔵 Blue: ${state.scores.blue}`;
+
+  const runnerCount = state.players.filter(p => !p.guardian).length;
+  $('red').textContent = me && !me.guardian && me.rank ? `🏅 Your place: #${me.rank}` : '🏃 Solo Race';
+  $('blue').textContent = `👥 Runners: ${runnerCount}`;
+
   $('lobby').style.display = state.phase === 'lobby' || !me ? 'flex' : 'none';
   if ($('endRound')) $('endRound').style.display = state.phase === 'playing' && me && amHost ? 'block' : 'none';
 
   $('players').innerHTML = state.players
-    .map(p => `<div style="color:${teamColor(p.team)}">${(SKILL_INFO[p.skill] || {}).icon || ''} ${escapeHtml(p.name)}</div>`)
+    .slice().sort((a, b) => (a.rank || 99) - (b.rank || 99))
+    .map(p => `<div style="color:${cssColor(p.color)}">${p.rank ? `#${p.rank} ` : ''}${(SKILL_INFO[p.skill] || {}).icon || ''} ${escapeHtml(p.name)}</div>`)
     .join('');
 
   const hud = $('skillHud');
   if (hud) {
-    if (state.phase === 'playing' && me && !me.spectating && !me.finished) {
+    if (state.phase === 'playing' && me && !me.spectating && !me.watching && !me.finished) {
       const info = SKILL_INFO[me.skill] || SKILL_INFO.punch;
       hud.style.display = 'flex';
       hud.innerHTML = me.cd > 0
@@ -539,27 +566,26 @@ function updateUI() {
   const q = $('question');
   if (state.phase === 'playing') {
     $('status').textContent = `⏱ ${state.timeLeft}s`;
-    if (!me || me.spectating) q.textContent = 'Spectating: you will join next round';
-else if (me.watching) {
+    if (!me || me.spectating) q.textContent = '👀 Spectating: you will join next round (Q = switch player)';
+    else if (me.watching) {
       const target = state.players.find(p => p.id === spectateId);
-      q.textContent = `👀 Everyone passed your gate! Watching ${target ? target.name : '...'} (press Q to switch)`;}
+      q.textContent = `👀 Everyone passed your gate! Watching ${target ? target.name : '...'} (press Q to switch)`;
+    }
     else if (me.guardian) q.textContent = '🛡️ You are a GUARDIAN! Press E to SUPER PUNCH runners!';
-    else if (me.finished) q.textContent = '🏁 Finished! Cheer on your team!';
+    else if (me.finished) q.textContent = `🏁 You finished #${me.rank}! Watch the others!`;
     else if (gates[me.gateIndex]) q.textContent = `Gate ${me.gateIndex + 1}: ${gates[me.gateIndex].q}`;
     else q.textContent = 'Run to the finish line! 🏁';
   } else if (state.phase === 'results') {
     $('status').textContent = 'Round over';
-    q.textContent = state.winner === 'tie' ? "It's a tie!" : `${state.winner.toUpperCase()} team wins! 🏆`;
+    q.textContent = state.winner ? `🏆 ${state.winner} is No. 1!` : 'Round over!';
   } else {
     $('status').textContent = 'Lobby';
     q.textContent = 'Waiting for players...';
   }
 
-  // Safe for guardians: state.reveals['guardian'] doesn't exist
-  const team = me && me.team;
-  gateMeshes.forEach((gm, gi) => gm.doors.forEach((door, d) =>
-    door.material.color.setHex(
-      team && state.reveals[team] && state.reveals[team][gi] === d ? 0x2ecc71 : DOOR_COLORS[d])));
+  // 🏆 Show the leaderboard only on the results screen
+  if (state.phase === 'results') { renderLeaderboard(); board.style.display = 'block'; }
+  else board.style.display = 'none';
 }
 
 // ---------- Render loop ----------
@@ -663,7 +689,8 @@ function animate() {
     }
   }
 
-    const followId = amWatching() && spectateId ? spectateId : myId;
+  // 📷 Camera follows me, or the runner I'm spectating
+  const followId = amWatching() && spectateId ? spectateId : myId;
   const me = avatars.get(followId);
   let lookX = 0, lookY = 0, lookZ = 12;
   if (me && me.group.visible) {
