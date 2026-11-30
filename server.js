@@ -62,7 +62,7 @@ const SKILLS = {
 
 // 🛡️ Guardian settings
 const GUARDIAN_NAMES = ['syahirah', 'fauzan', 'nicole', 'khairi'];
-const HOST_NAME = 'syahirah';      // only this player can start the round
+const HOST_NAME = 'syahirah';      // only this player can start/end the round
 const SUPER_PUNCH_RANGE = 4;       // normal punch is 2.6
 const SUPER_PUNCH_FORCE = 28;      // normal punch is 15
 const SUPER_PUNCH_UP = 12;         // upward launch
@@ -71,7 +71,14 @@ const GUARDIAN_LEASH = 6;          // how far a guardian can wander from their p
 const PUNCH_RANGE = 2.6, PUNCH_FORCE = 15;
 const DASH_V = 20, DASH_MS = 250;
 const SHIELD_MS = 3000;
-const FRIENDLY_PUNCH = false; // true = punches and bombs also hit teammates
+const FRIENDLY_PUNCH = true; // solo race: punches and bombs hit everyone
+
+// 🎨 One unique bean color per runner (gold is reserved for guardians)
+const PLAYER_COLORS = [
+  0xff4d4d, 0x4d79ff, 0x2ecc71, 0xff9f1a, 0xb84dff, 0x00d2d3, 0xff6bcb, 0x8bc34a,
+  0x795548, 0x1abc9c, 0xe84393, 0x3742fa, 0xffffff, 0x2f3542, 0xa4b0be, 0xff7f50,
+];
+const GUARDIAN_COLOR = 0xffd700;
 
 // 💣 Bomb settings
 const BOMB_THROW_V = 12;   // forward throw speed
@@ -101,8 +108,7 @@ let gates = [];
 let tiles = [];
 let bombs = [];
 let bombSeq = 0;
-let scores = { red: 0, blue: 0 };
-let reveals = { red: {}, blue: {} };
+let results = []; // 🏆 final leaderboard of the last round
 let finishOrder = [];
 let roundEnd = 0, resultsUntil = 0, winner = null;
 
@@ -156,10 +162,22 @@ function surfaceAt(x, z) {
   return null;
 }
 
-function pickTeam() {
-  const c = { red: 0, blue: 0 };
-  Object.values(players).forEach(p => { if (p.team in c) c[p.team]++; }); // ignore guardians
-  return c.red <= c.blue ? 'red' : 'blue';
+// 🎨 First color that no current player is using
+function pickColor() {
+  const used = new Set(Object.values(players).map(p => p.color));
+  const free = PLAYER_COLORS.find(c => !used.has(c));
+  return free !== undefined ? free : PLAYER_COLORS[Object.keys(players).length % PLAYER_COLORS.length];
+}
+
+// 🏅 Ranking: finishers first (by finish order), then by gates passed, then by distance
+function rankRunners() {
+  const runners = Object.values(players).filter(p => !p.guardian && !p.spectating);
+  return runners.sort((a, b) => {
+    const fa = finishOrder.indexOf(a.id), fb = finishOrder.indexOf(b.id);
+    if (fa !== -1 || fb !== -1) return (fa === -1 ? Infinity : fa) - (fb === -1 ? Infinity : fb);
+    if (b.gateIndex !== a.gateIndex) return b.gateIndex - a.gateIndex;
+    return b.z - a.z;
+  });
 }
 
 function spawn(p, i) {
@@ -173,18 +191,17 @@ function spawn(p, i) {
   p.skillReadyAt = 0; p.skillHeld = false;
   p.shieldUntil = 0; p.dashUntil = 0; p.punchUntil = 0;
   p.wet = false; p.swimming = false;
-
-    p.watching = false; // 👀 reset every round
+  p.watching = false; // 👀 reset every round
 
   // 🛡️ Guardians stand in front of a gate, facing incoming runners
   if (p.guardian) {
     const gi = p.guardianSlot % COURSE.gateZs.length; // syahirah→gate 1, fauzan→2, nicole→3, khairi→1
-    p.guardGate = gi;          // 👈 NEW: which gate this guardian protects
+    p.guardGate = gi;
     p.postZ = COURSE.gateZs[gi] - 3;
     p.x = Math.floor(p.guardianSlot / COURSE.gateZs.length) ? -4 : 4;
     p.z = p.postZ;
-    p.checkpointZ = p.postZ;
-    p.facing = Math.PI;
+    p.checkpointZ = p.postZ; // respawn at their post if they fall
+    p.facing = Math.PI;      // face toward -z (where runners come from)
   }
 }
 
@@ -268,7 +285,7 @@ function explode(b, now, list) {
   io.emit('sfx', { type: 'boom', id: null, x: +b.x.toFixed(1), z: +b.z.toFixed(1) });
   for (const q of list) {
     if (q.finished) continue;
-    if (!FRIENDLY_PUNCH && q.team === b.team && q.id !== b.owner) continue; // teammates safe
+    if (!FRIENDLY_PUNCH && q.team === b.team && q.id !== b.owner) continue;
     const dx = q.x - b.x, dy = q.y + 0.9 - b.y, dz = q.z - b.z;
     const d = Math.hypot(dx, dy, dz);
     if (d > BOMB_RADIUS) continue;
@@ -302,8 +319,7 @@ function startRound() {
   gates = buildGates();
   resetTiles();
   bombs = [];
-  scores = { red: 0, blue: 0 };
-  reveals = { red: {}, blue: {} };
+  results = [];
   finishOrder = []; winner = null;
   Object.values(players).forEach(spawn);
   roundEnd = Date.now() + ROUND_TIME * 1000;
@@ -313,8 +329,12 @@ function startRound() {
 function endRound() {
   phase = 'results';
   bombs = [];
-  resultsUntil = Date.now() + 6000;
-  winner = scores.red > scores.blue ? 'red' : scores.blue > scores.red ? 'blue' : 'tie';
+  resultsUntil = Date.now() + 10000; // show leaderboard for 10 seconds
+  results = rankRunners().map((p, i) => ({
+    id: p.id, name: p.name, color: p.color,
+    place: i + 1, finished: p.finished, gate: p.gateIndex,
+  }));
+  winner = results.length ? results[0].name : null;
 }
 
 // ---------- Per-player physics step ----------
@@ -467,17 +487,11 @@ function stepPlayer(p, now, t, dt, others) {
     return;
   }
 
-  // Answer gates
+  // Answer gates (solo: each player only tracks their own progress)
   const g = gates[p.gateIndex];
   if (g && p.z + R >= g.z) {
     const door = Math.max(0, Math.min(COURSE.doorCount - 1, Math.floor((hw - p.x) / DOOR_W)));
     if (door === g.answer) {
-      if (reveals[p.team][p.gateIndex] === undefined) {
-        reveals[p.team][p.gateIndex] = g.answer;
-        scores[p.team] += 2;
-        for (const q of Object.values(players))
-          if (q.team === p.team && q.id !== p.id) io.to(q.id).emit('sfx', { type: 'reveal', id: q.id });
-      }
       p.gateIndex++;
       p.checkpointZ = Math.max(p.checkpointZ, g.z + 3);
       sfx(p, 'correct', true);
@@ -488,8 +502,7 @@ function stepPlayer(p, now, t, dt, others) {
     }
   } else if (!g && !p.finished && p.z >= COURSE.finishZ) {
     p.finished = true;
-    finishOrder.push(p.id);
-    scores[p.team] += Math.max(1, 10 - (finishOrder.length - 1) * 2);
+    finishOrder.push(p.id); // 🏁 1st to arrive = 1st in the list
     sfx(p, 'finish', true);
   }
 }
@@ -504,6 +517,24 @@ function separate(list) {
         a.x -= nx * push; a.z -= nz * push;
         b.x += nx * push; b.z += nz * push;
       }
+    }
+  }
+}
+
+// 👀 When every runner has passed a guardian's gate, that guardian becomes a watcher
+function updateGuardianWatch(list) {
+  const runners = list.filter(p => !p.guardian);
+  if (!runners.length) return;
+  for (const g of list) {
+    if (!g.guardian || g.watching) continue;
+    const allPassed = runners.every(r => r.finished || r.gateIndex > g.guardGate);
+    if (allPassed) {
+      g.watching = true;
+      g.input = {};
+      g.vx = g.vy = g.vz = 0;
+      console.log(`👀 ${g.name} is now watching (gate ${g.guardGate + 1} cleared)`);
+      io.to(g.id).emit('nowWatching');
+      sfx(g, 'finish', true);
     }
   }
 }
@@ -529,11 +560,13 @@ io.on('connection', socket => {
       guardian: isGuardian,
       isHost: isGuardian && key === HOST_NAME,
       guardianSlot: isGuardian ? GUARDIAN_NAMES.indexOf(key) : -1,
-      team: isGuardian ? 'guardian' : pickTeam(),
+      team: isGuardian ? 'guardian' : 'solo',
+      color: isGuardian ? GUARDIAN_COLOR : pickColor(), // 🎨 automatic bean color
       skill: isGuardian ? 'superpunch' : 'punch',
     };
     spawn(p, Object.keys(players).length);
     players[socket.id] = p;
+    console.log(`JOIN: ${p.name} → guardian=${p.guardian}, host=${p.isHost}, color=#${p.color.toString(16)}`);
 
     // Tell the client its role (used to show/hide the Start button)
     socket.emit('role', { guardian: p.guardian, host: p.isHost });
@@ -544,7 +577,6 @@ io.on('connection', socket => {
     }
   });
 
-  // Only ONE chooseSkill handler
   socket.on('chooseSkill', s => {
     const p = players[socket.id];
     if (!p || p.guardian || s === 'superpunch') return; // guardians keep superpunch; others can't pick it
@@ -563,32 +595,18 @@ io.on('connection', socket => {
   socket.on('start', () => {
     const p = players[socket.id];
     if (!p || !p.isHost) return socket.emit('notHost');
-    if (phase === 'lobby' && Object.keys(players).length >= MIN_PLAYERS) startRound();
+    if (phase !== 'lobby') return;
+    if (Object.keys(players).length < MIN_PLAYERS) return socket.emit('needPlayers', MIN_PLAYERS);
+    startRound();
   });
 
   socket.on('endRound', () => {
-    if (phase === 'playing' && players[socket.id]) endRound();
+    const p = players[socket.id];
+    if (phase === 'playing' && p && p.isHost) endRound();
   });
 
   socket.on('disconnect', () => delete players[socket.id]);
 });
-
-// 👀 When every runner has passed a guardian's gate, that guardian becomes a watcher
-function updateGuardianWatch(list) {
-  const runners = list.filter(p => !p.guardian);
-  if (!runners.length) return; // no runners, nothing to check
-  for (const g of list) {
-    if (!g.guardian || g.watching) continue;
-    const allPassed = runners.every(r => r.finished || r.gateIndex > g.guardGate);
-    if (allPassed) {
-      g.watching = true;
-      g.input = {};
-      g.vx = g.vy = g.vz = 0;
-      io.to(g.id).emit('nowWatching'); // tell that guardian's browser
-      sfx(g, 'finish', true);
-    }
-  }
-}
 
 // ---------- Game loop ----------
 setInterval(() => {
@@ -602,14 +620,20 @@ setInterval(() => {
     active.forEach(p => stepPlayer(p, now, t, dt, active));
     separate(active);
     updateBombs(now, dt, active);
+    // Guardians never finish, so only check runners
     const runners = active.filter(p => !p.guardian);
     if (now >= roundEnd || (runners.length && runners.every(p => p.finished))) endRound();
   } else if (phase === 'results' && now >= resultsUntil) {
     phase = 'lobby';
   }
 
+  // 🏅 Live place during the race, final place afterwards
+  const placeOf = {};
+  if (phase === 'playing') rankRunners().forEach((p, i) => (placeOf[p.id] = i + 1));
+  else results.forEach(r => (placeOf[r.id] = r.place));
+
   io.emit('state', {
-    t, phase, winner, scores, reveals,
+    t, phase, winner, results,
     tiles: tiles.map(tl => tl.s).join(''),
     bombs: bombs.map(b => ({
       id: b.id, x: +b.x.toFixed(2), y: +b.y.toFixed(2), z: +b.z.toFixed(2),
@@ -627,9 +651,10 @@ setInterval(() => {
       sh: now < p.shieldUntil,
       pu: now < p.punchUntil,
       gateIndex: p.gateIndex, finished: p.finished, spectating: p.spectating,
-      guardian: !!p.guardian, // 🛡️ needed by game.js
-      watching: !!p.watching,   // 👀 NEW
-
+      guardian: !!p.guardian,
+      watching: !!p.watching,
+      color: p.color,
+      rank: placeOf[p.id] || 0,
     })),
   });
 }, TICK);
