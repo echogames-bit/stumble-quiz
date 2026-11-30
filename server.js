@@ -174,14 +174,17 @@ function spawn(p, i) {
   p.shieldUntil = 0; p.dashUntil = 0; p.punchUntil = 0;
   p.wet = false; p.swimming = false;
 
+    p.watching = false; // 👀 reset every round
+
   // 🛡️ Guardians stand in front of a gate, facing incoming runners
   if (p.guardian) {
     const gi = p.guardianSlot % COURSE.gateZs.length; // syahirah→gate 1, fauzan→2, nicole→3, khairi→1
+    p.guardGate = gi;          // 👈 NEW: which gate this guardian protects
     p.postZ = COURSE.gateZs[gi] - 3;
     p.x = Math.floor(p.guardianSlot / COURSE.gateZs.length) ? -4 : 4;
     p.z = p.postZ;
-    p.checkpointZ = p.postZ; // respawn at their post if they fall
-    p.facing = Math.PI;      // face toward -z (where runners come from)
+    p.checkpointZ = p.postZ;
+    p.facing = Math.PI;
   }
 }
 
@@ -570,17 +573,35 @@ io.on('connection', socket => {
   socket.on('disconnect', () => delete players[socket.id]);
 });
 
+// 👀 When every runner has passed a guardian's gate, that guardian becomes a watcher
+function updateGuardianWatch(list) {
+  const runners = list.filter(p => !p.guardian);
+  if (!runners.length) return; // no runners, nothing to check
+  for (const g of list) {
+    if (!g.guardian || g.watching) continue;
+    const allPassed = runners.every(r => r.finished || r.gateIndex > g.guardGate);
+    if (allPassed) {
+      g.watching = true;
+      g.input = {};
+      g.vx = g.vy = g.vz = 0;
+      io.to(g.id).emit('nowWatching'); // tell that guardian's browser
+      sfx(g, 'finish', true);
+    }
+  }
+}
+
 // ---------- Game loop ----------
 setInterval(() => {
   const now = Date.now(), dt = TICK / 1000, t = (now - T0) / 1000;
   updateTiles(now);
 
   if (phase === 'playing') {
-    const active = Object.values(players).filter(p => !p.spectating);
+    updateGuardianWatch(Object.values(players).filter(p => !p.spectating));
+    // Watchers are removed from physics, collisions, punches and bombs
+    const active = Object.values(players).filter(p => !p.spectating && !p.watching);
     active.forEach(p => stepPlayer(p, now, t, dt, active));
     separate(active);
     updateBombs(now, dt, active);
-    // Guardians never finish, so only check runners
     const runners = active.filter(p => !p.guardian);
     if (now >= roundEnd || (runners.length && runners.every(p => p.finished))) endRound();
   } else if (phase === 'results' && now >= resultsUntil) {
@@ -607,6 +628,8 @@ setInterval(() => {
       pu: now < p.punchUntil,
       gateIndex: p.gateIndex, finished: p.finished, spectating: p.spectating,
       guardian: !!p.guardian, // 🛡️ needed by game.js
+      watching: !!p.watching,   // 👀 NEW
+
     })),
   });
 }, TICK);
