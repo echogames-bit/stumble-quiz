@@ -285,7 +285,7 @@ function syncAvatars() {
     a.anim = p.anim;
     a.punch = p.pu;
     a.sh = p.sh;
-    a.group.visible = state.phase !== 'lobby' && !p.spectating;
+       a.group.visible = state.phase !== 'lobby' && !p.spectating && !p.watching;
   }
   for (const [id, a] of avatars) if (!seen.has(id)) { scene.remove(a.group); avatars.delete(id); }
 }
@@ -415,6 +415,42 @@ addEventListener('keydown', e => {
   }
 });
 
+// ---------- 👀 Spectate ----------
+let spectateId = null;
+
+function watchList() {
+  if (!state) return [];
+  const runners = state.players.filter(p => !p.guardian && !p.spectating && !p.watching);
+  const stillRunning = runners.filter(p => !p.finished);
+  return stillRunning.length ? stillRunning : runners;
+}
+
+function pickSpectate(step = 0) {
+  const list = watchList();
+  if (!list.length) { spectateId = null; return; }
+  const i = list.findIndex(p => p.id === spectateId);
+  if (i === -1) {
+    // Target missing: follow the runner who is furthest ahead
+    spectateId = list.slice().sort((a, b) => b.z - a.z)[0].id;
+  } else if (step) {
+    spectateId = list[(i + step + list.length) % list.length].id;
+  }
+}
+
+function amWatching() {
+  const me = state && state.players.find(p => p.id === myId);
+  return !!(state && state.phase === 'playing' && me && (me.watching || me.spectating));
+}
+
+addEventListener('keydown', e => {
+  if (e.code === 'KeyQ' && document.activeElement.tagName !== 'INPUT' && amWatching()) pickSpectate(1);
+});
+
+socket.on('nowWatching', () => {
+  spectateId = null;
+  pickSpectate(0);
+});
+
 // ---------- Network ----------
 socket.on('welcome', d => { myId = d.id; if (!course) { course = d.course; buildCourse(); } });
 
@@ -437,8 +473,10 @@ socket.on('state', s => {
   syncAvatars();
   syncBombs();
   updateUI();
+if (amWatching()) pickSpectate(0); // 👀 switch automatically if the target finishes or leaves
   if (s.phase === 'results' && lastPhase === 'playing') {
     const me = s.players.find(p => p.id === myId);
+
     // 🛡️ Guardians have no team, so they get a neutral sound
     if (s.winner === 'tie' || (me && me.guardian)) play('finish');
     else play(me && me.team === s.winner ? 'win' : 'lose');
@@ -461,7 +499,7 @@ socket.on('wrong', () => {
 
 socket.on('sfx', e => {
   if (e.id === myId) return play(e.type);
-  const me = avatars.get(myId);
+   const me = avatars.get(amWatching() && spectateId ? spectateId : myId);
   if (!me || !me.group.visible) return;
   const d = Math.hypot(e.x - me.group.position.x, e.z - me.group.position.z);
   if (d < 30) play(e.type, 0.6 * (1 - d / 30));
@@ -502,6 +540,9 @@ function updateUI() {
   if (state.phase === 'playing') {
     $('status').textContent = `⏱ ${state.timeLeft}s`;
     if (!me || me.spectating) q.textContent = 'Spectating: you will join next round';
+else if (me.watching) {
+      const target = state.players.find(p => p.id === spectateId);
+      q.textContent = `👀 Everyone passed your gate! Watching ${target ? target.name : '...'} (press Q to switch)`;}
     else if (me.guardian) q.textContent = '🛡️ You are a GUARDIAN! Press E to SUPER PUNCH runners!';
     else if (me.finished) q.textContent = '🏁 Finished! Cheer on your team!';
     else if (gates[me.gateIndex]) q.textContent = `Gate ${me.gateIndex + 1}: ${gates[me.gateIndex].q}`;
@@ -622,7 +663,8 @@ function animate() {
     }
   }
 
-  const me = avatars.get(myId);
+    const followId = amWatching() && spectateId ? spectateId : myId;
+  const me = avatars.get(followId);
   let lookX = 0, lookY = 0, lookZ = 12;
   if (me && me.group.visible) {
     const p = me.group.position, py = Math.max(p.y, -5);
