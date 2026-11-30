@@ -74,13 +74,13 @@ const QUESTION_BANK = [
   { q: 'What has keys but cannot open locks?', options: ['Piano', 'Map', 'Door'], answer: 0 },
   { q: 'What gets wetter the more it dries?', options: ['Sponge', 'Towel', 'Rain'], answer: 1 },
   { q: 'I have hands but cannot clap. What am I?', options: ['Robot', 'Glove', 'Clock'], answer: 2 },
-  { q: 'Once in a minute, twice in a moment, never in a thousand years?', options: ['Letter M', 'Second', 'Blink'], answer: 0 },
+  { q: 'What kind of ship has two mates but no captain?', options: ['Scholarship', 'Situationship', 'Relationship'], answer: 3 },
   { q: 'What can you catch but not throw?', options: ['Ball', 'A cold', 'Fish'], answer: 1 },
   { q: 'What has to be broken before you can use it?', options: ['Glass', 'Rule', 'Egg'], answer: 2 },
-  { q: 'The more you take, the more you leave behind?', options: ['Footsteps', 'Time', 'Photos'], answer: 0 },
+  { q: 'Throw away the outside and cook the inside, then eat the outside and throw away the inside. What is it? ?', options: ['Banana', 'Corn on the cob', 'Potato'], answer: 2 },
   { q: 'What goes up but never comes down?', options: ['Balloon', 'Your age', 'Smoke'], answer: 1 },
   { q: 'What has one eye but cannot see?', options: ['Pirate', 'Storm', 'Needle'], answer: 2 },
-  { q: 'What runs but never walks?', options: ['Water', 'Clock', 'Wind'], answer: 0 },
+  { q: 'I sometimes run, but i cant walk?', options: ['Foot', 'Nose', 'Shoes'], answer: 2 },
 ];
 
 // ---------- State ----------
