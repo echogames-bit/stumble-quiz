@@ -6,6 +6,7 @@ const $ = id => document.getElementById(id);
 
 let myId = null, course = null, state = null, gates = [];
 let serverT = 0, serverTAt = 0;
+let amHost = false; // 🛡️ set by the 'role' message
 const avatars = new Map();
 const gateMeshes = [], sweepers = [], pushers = [];
 const hammers = [], discs = [], tileMeshes = [], pads = [], waves = [];
@@ -230,7 +231,9 @@ function makeBean(team, name) {
   inner.position.y = 0.9;
   group.add(inner);
 
-  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.6, 0.6, 6, 16), mat(team === 'red' ? 0xff4d4d : 0x4d79ff));
+  // 🛡️ Guardians are gold
+  const bodyColor = team === 'red' ? 0xff4d4d : team === 'guardian' ? 0xffd700 : 0x4d79ff;
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.6, 0.6, 6, 16), mat(bodyColor));
   body.castShadow = true;
   inner.add(body);
 
@@ -243,8 +246,10 @@ function makeBean(team, name) {
     inner.add(eye);
   }
 
+  // 🛡️ Guardians get a shield emoji before their name
   const tag = new THREE.Sprite(new THREE.SpriteMaterial({
-    map: textTexture(name, null, '#fff', 256, 64), depthTest: false,
+    map: textTexture(team === 'guardian' ? `🛡️ ${name}` : name, null, '#fff', 256, 64),
+    depthTest: false,
   }));
   tag.scale.set(2.4, 0.6, 1);
   tag.position.y = 2.4;
@@ -328,9 +333,10 @@ const SKILL_INFO = {
   dash: { icon: '💨', name: 'Dash' },
   bomb: { icon: '💣', name: 'Bomb' },
   shield: { icon: '🛡️', name: 'Shield' },
+  superpunch: { icon: '💥', name: 'Super Punch' },
 };
 let mySkill = localStorage.getItem('qd-skill');
-if (!SKILL_INFO[mySkill]) mySkill = 'punch';
+if (!SKILL_INFO[mySkill] || mySkill === 'superpunch') mySkill = 'punch';
 let lastCd = 0;
 
 function highlightSkill() {
@@ -353,10 +359,18 @@ $('join').onclick = () => {
   socket.emit('chooseSkill', mySkill);
   $('join').style.display = 'none';
   $('name').style.display = 'none';
-  $('start').style.display = 'inline-block';
+  $('start').style.display = 'none'; // shown only to syahirah via 'role'
 };
 $('start').onclick = () => socket.emit('start');
-if ($('endRound')) $('endRound').onclick = () => { socket.emit('endRound'); $('endRound').blur(); };
+if ($('endRound')) $('endRound').onclick = () => socket.emit('endRound');
+
+socket.on('role', r => {
+  amHost = !!r.host;
+  $('start').style.display = r.host ? 'inline-block' : 'none';
+  const pick = $('skillPick');
+  if (pick) pick.style.display = r.guardian ? 'none' : '';
+});
+socket.on('notHost', () => alert('Only Syahirah can start the round!'));
 
 // ---------- Input ----------
 const keys = { forward: false, back: false, left: false, right: false, jump: false, dive: false, skill: false };
@@ -403,6 +417,7 @@ addEventListener('keydown', e => {
 
 // ---------- Network ----------
 socket.on('welcome', d => { myId = d.id; if (!course) { course = d.course; buildCourse(); } });
+
 socket.on('roundStart', d => {
   gates = d.gates;
   gates.forEach((g, gi) => {
@@ -424,7 +439,8 @@ socket.on('state', s => {
   updateUI();
   if (s.phase === 'results' && lastPhase === 'playing') {
     const me = s.players.find(p => p.id === myId);
-    if (s.winner === 'tie') play('finish');
+    // 🛡️ Guardians have no team, so they get a neutral sound
+    if (s.winner === 'tie' || (me && me.guardian)) play('finish');
     else play(me && me.team === s.winner ? 'win' : 'lose');
   }
   lastPhase = s.phase;
@@ -453,15 +469,18 @@ socket.on('sfx', e => {
 
 // ---------- UI ----------
 const escapeHtml = s => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const teamColor = t => (t === 'red' ? '#ff6b6b' : t === 'guardian' ? '#ffd700' : '#6b8cff');
 
 function updateUI() {
   const me = state.players.find(p => p.id === myId);
   $('red').textContent = `🔴 Red: ${state.scores.red}`;
   $('blue').textContent = `🔵 Blue: ${state.scores.blue}`;
   $('lobby').style.display = state.phase === 'lobby' || !me ? 'flex' : 'none';
-  if ($('endRound')) $('endRound').style.display = state.phase === 'playing' && me ? 'block' : 'none';
+  if ($('endRound')) $('endRound').style.display = state.phase === 'playing' && me && amHost ? 'block' : 'none';
+
   $('players').innerHTML = state.players
-    .map(p => `<div style="color:${p.team === 'red' ? '#ff6b6b' : '#6b8cff'}">${(SKILL_INFO[p.skill] || {}).icon || ''} ${escapeHtml(p.name)}</div>`).join('');
+    .map(p => `<div style="color:${teamColor(p.team)}">${(SKILL_INFO[p.skill] || {}).icon || ''} ${escapeHtml(p.name)}</div>`)
+    .join('');
 
   const hud = $('skillHud');
   if (hud) {
@@ -483,6 +502,7 @@ function updateUI() {
   if (state.phase === 'playing') {
     $('status').textContent = `⏱ ${state.timeLeft}s`;
     if (!me || me.spectating) q.textContent = 'Spectating: you will join next round';
+    else if (me.guardian) q.textContent = '🛡️ You are a GUARDIAN! Press E to SUPER PUNCH runners!';
     else if (me.finished) q.textContent = '🏁 Finished! Cheer on your team!';
     else if (gates[me.gateIndex]) q.textContent = `Gate ${me.gateIndex + 1}: ${gates[me.gateIndex].q}`;
     else q.textContent = 'Run to the finish line! 🏁';
@@ -494,9 +514,11 @@ function updateUI() {
     q.textContent = 'Waiting for players...';
   }
 
+  // Safe for guardians: state.reveals['guardian'] doesn't exist
   const team = me && me.team;
   gateMeshes.forEach((gm, gi) => gm.doors.forEach((door, d) =>
-    door.material.color.setHex(team && state.reveals[team][gi] === d ? 0x2ecc71 : DOOR_COLORS[d])));
+    door.material.color.setHex(
+      team && state.reveals[team] && state.reveals[team][gi] === d ? 0x2ecc71 : DOOR_COLORS[d])));
 }
 
 // ---------- Render loop ----------
@@ -507,8 +529,8 @@ function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05), time = clock.elapsedTime;
   const k = 1 - Math.exp(-15 * dt);
-
   const t = serverT + (performance.now() - serverTAt) / 1000;
+
   sweepers.forEach(({ g, s }) => (g.rotation.y = -t * s.speed));
   pushers.forEach(({ m, pu }) => (m.position.x = Math.sin(t * pu.speed) * pu.range));
   if (course) hammers.forEach(({ pivot, h }) =>
@@ -576,6 +598,7 @@ function animate() {
 
     a.shield.visible = a.sh;
     if (a.sh) a.shield.rotation.y += dt * 2;
+
     const fistZ = a.punch ? 1.3 : 0.4;
     a.fist.position.z += (fistZ - a.fist.position.z) * Math.min(1, 25 * dt);
     a.fist.visible = a.punch || a.fist.position.z > 0.5;
