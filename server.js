@@ -57,7 +57,17 @@ const SKILLS = {
   dash: { cd: 4000 },
   bomb: { cd: 5000 },
   shield: { cd: 8000 },
+  superpunch: { cd: 2000 }, // Guardian-only skill
 };
+
+// 🛡️ Guardian settings
+const GUARDIAN_NAMES = ['syahirah', 'fauzan', 'nicole', 'khairi'];
+const HOST_NAME = 'syahirah';      // only this player can start the round
+const SUPER_PUNCH_RANGE = 4;       // normal punch is 2.6
+const SUPER_PUNCH_FORCE = 28;      // normal punch is 15
+const SUPER_PUNCH_UP = 12;         // upward launch
+const GUARDIAN_LEASH = 6;          // how far a guardian can wander from their post
+
 const PUNCH_RANGE = 2.6, PUNCH_FORCE = 15;
 const DASH_V = 20, DASH_MS = 250;
 const SHIELD_MS = 3000;
@@ -70,17 +80,18 @@ const BOMB_FUSE = 1200;    // ms until it explodes
 const BOMB_RADIUS = 4;     // blast radius
 const BOMB_FORCE = 16;     // knockback strength
 
+// answer = position in options, counting from 0
 const QUESTION_BANK = [
   { q: 'What has keys but cannot open locks?', options: ['Piano', 'Map', 'Door'], answer: 0 },
   { q: 'What gets wetter the more it dries?', options: ['Sponge', 'Towel', 'Rain'], answer: 1 },
   { q: 'I have hands but cannot clap. What am I?', options: ['Robot', 'Glove', 'Clock'], answer: 2 },
-  { q: 'What kind of ship has two mates but no captain?', options: ['Scholarship', 'Situationship', 'Relationship'], answer: 3 },
+  { q: 'What kind of ship has two mates but no captain?', options: ['Scholarship', 'Situationship', 'Relationship'], answer: 2 },
   { q: 'What can you catch but not throw?', options: ['Ball', 'A cold', 'Fish'], answer: 1 },
   { q: 'What has to be broken before you can use it?', options: ['Glass', 'Rule', 'Egg'], answer: 2 },
-  { q: 'Throw away the outside and cook the inside, then eat the outside and throw away the inside. What is it? ?', options: ['Banana', 'Corn on the cob', 'Potato'], answer: 2 },
+  { q: 'Throw away the outside and cook the inside, then eat the outside and throw away the inside. What is it?', options: ['Banana', 'Corn on the cob', 'Potato'], answer: 1 },
   { q: 'What goes up but never comes down?', options: ['Balloon', 'Your age', 'Smoke'], answer: 1 },
   { q: 'What has one eye but cannot see?', options: ['Pirate', 'Storm', 'Needle'], answer: 2 },
-  { q: 'I sometimes run, but i cant walk?', options: ['Foot', 'Nose', 'Shoes'], answer: 2 },
+  { q: 'I sometimes run, but I cannot walk. What am I?', options: ['Foot', 'Nose', 'Shoes'], answer: 1 },
 ];
 
 // ---------- State ----------
@@ -147,7 +158,7 @@ function surfaceAt(x, z) {
 
 function pickTeam() {
   const c = { red: 0, blue: 0 };
-  Object.values(players).forEach(p => c[p.team]++);
+  Object.values(players).forEach(p => { if (p.team in c) c[p.team]++; }); // ignore guardians
   return c.red <= c.blue ? 'red' : 'blue';
 }
 
@@ -162,6 +173,16 @@ function spawn(p, i) {
   p.skillReadyAt = 0; p.skillHeld = false;
   p.shieldUntil = 0; p.dashUntil = 0; p.punchUntil = 0;
   p.wet = false; p.swimming = false;
+
+  // 🛡️ Guardians stand in front of a gate, facing incoming runners
+  if (p.guardian) {
+    const gi = p.guardianSlot % COURSE.gateZs.length; // syahirah→gate 1, fauzan→2, nicole→3, khairi→1
+    p.postZ = COURSE.gateZs[gi] - 3;
+    p.x = Math.floor(p.guardianSlot / COURSE.gateZs.length) ? -4 : 4;
+    p.z = p.postZ;
+    p.checkpointZ = p.postZ; // respawn at their post if they fall
+    p.facing = Math.PI;      // face toward -z (where runners come from)
+  }
 }
 
 function sfx(p, type, onlyMe = false) {
@@ -221,6 +242,19 @@ function useSkill(p, now, others) {
   } else if (p.skill === 'shield') {
     p.shieldUntil = now + SHIELD_MS;
     sfx(p, 'shield');
+  } else if (p.skill === 'superpunch') {
+    p.punchUntil = now + 300; // reuse the fist animation
+    let hit = false;
+    for (const q of others) {
+      if (q === p || q.finished || q.guardian) continue; // don't hit other guardians
+      const dx = q.x - p.x, dz = q.z - p.z, d = Math.hypot(dx, dz);
+      if (d > SUPER_PUNCH_RANGE || Math.abs(q.y - p.y) > 2) continue;
+      if (d > 0.01 && (dx * fx + dz * fz) / d < 0.2) continue; // must be in front
+      const nx = d > 0.01 ? dx / d : fx, nz = d > 0.01 ? dz / d : fz;
+      knock(q, now, nx * SUPER_PUNCH_FORCE, SUPER_PUNCH_UP, nz * SUPER_PUNCH_FORCE, 1400, 'punch');
+      hit = true;
+    }
+    if (!hit) sfx(p, 'swing');
   }
   p.skillReadyAt = now + sk.cd;
 }
@@ -248,7 +282,6 @@ function updateBombs(now, dt, list) {
     const b = bombs[i];
     b.vy -= GRAVITY * dt;
     b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt;
-
     const surf = surfaceAt(b.x, b.z);
     const groundY = (surf && surf.type === 'water' ? POOL.y : 0) + 0.3;
     if (surf && b.y <= groundY && b.y > groundY - 0.8 && b.vy <= 0) {
@@ -256,7 +289,6 @@ function updateBombs(now, dt, list) {
       const f = Math.max(0, 1 - 6 * dt); // roll and slow down
       b.vx *= f; b.vz *= f;
     }
-
     if (now >= b.explodeAt) { explode(b, now, list); bombs.splice(i, 1); }
     else if (b.y < -20) bombs.splice(i, 1); // fell off the course
   }
@@ -312,7 +344,6 @@ function stepPlayer(p, now, t, dt, others) {
       p.vz += (mz * speed - p.vz) * k;
     }
     if (len && !dashing) p.facing = Math.atan2(mx, mz);
-
     if (inp.jump && p.grounded) {
       p.vy = p.swimming ? SWIM_JUMP : JUMP_V; p.grounded = false;
       sfx(p, p.swimming ? 'stroke' : 'jump');
@@ -327,7 +358,6 @@ function stepPlayer(p, now, t, dt, others) {
   }
 
   if (p.wet) p.x += POOL.current * Math.sin(t * 0.7) * dt;
-
   p.x += p.vx * dt; p.z += p.vz * dt;
   p.vy -= GRAVITY * dt; p.y += p.vy * dt;
 
@@ -342,7 +372,6 @@ function stepPlayer(p, now, t, dt, others) {
   } else {
     p.grounded = false;
   }
-
   p.swimming = p.grounded && inWater;
   if (p.swimming && !p.wet) { p.wet = true; sfx(p, 'plop'); }
   if (!inWater) p.wet = false;
@@ -429,6 +458,12 @@ function stepPlayer(p, now, t, dt, others) {
     }
   }
 
+  // 🛡️ Guardians don't answer questions; keep them near their post (can't pass the gate)
+  if (p.guardian) {
+    p.z = Math.max(p.postZ - GUARDIAN_LEASH, Math.min(p.postZ + 2, p.z));
+    return;
+  }
+
   // Answer gates
   const g = gates[p.gateIndex];
   if (g && p.z + R >= g.z) {
@@ -477,21 +512,40 @@ io.on('connection', socket => {
   socket.on('join', name => {
     if (players[socket.id]) return;
     if (Object.keys(players).length >= MAX_PLAYERS) return socket.emit('full', MAX_PLAYERS);
+
+    const cleanName = String(name || 'Player').slice(0, 12);
+    const key = cleanName.trim().toLowerCase();
+    // Prevent two people from both claiming the same guardian name
+    const nameTaken = Object.values(players).some(q => q.name.trim().toLowerCase() === key);
+    const isGuardian = GUARDIAN_NAMES.includes(key) && !nameTaken;
+
     const p = {
-      id: socket.id, name: String(name || 'Player').slice(0, 12),
-      team: pickTeam(), input: {}, skill: 'punch',
+      id: socket.id,
+      name: cleanName,
+      input: {},
+      guardian: isGuardian,
+      isHost: isGuardian && key === HOST_NAME,
+      guardianSlot: isGuardian ? GUARDIAN_NAMES.indexOf(key) : -1,
+      team: isGuardian ? 'guardian' : pickTeam(),
+      skill: isGuardian ? 'superpunch' : 'punch',
     };
     spawn(p, Object.keys(players).length);
     players[socket.id] = p;
+
+    // Tell the client its role (used to show/hide the Start button)
+    socket.emit('role', { guardian: p.guardian, host: p.isHost });
+
     if (phase === 'playing') {
       p.spectating = true;
       socket.emit('roundStart', { gates: publicGates() });
     }
   });
 
+  // Only ONE chooseSkill handler
   socket.on('chooseSkill', s => {
     const p = players[socket.id];
-    if (p && SKILLS[s] && (phase !== 'playing' || p.spectating)) p.skill = s;
+    if (!p || p.guardian || s === 'superpunch') return; // guardians keep superpunch; others can't pick it
+    if (SKILLS[s] && (phase !== 'playing' || p.spectating)) p.skill = s;
   });
 
   socket.on('input', i => {
@@ -504,6 +558,8 @@ io.on('connection', socket => {
   });
 
   socket.on('start', () => {
+    const p = players[socket.id];
+    if (!p || !p.isHost) return socket.emit('notHost');
     if (phase === 'lobby' && Object.keys(players).length >= MIN_PLAYERS) startRound();
   });
 
@@ -524,7 +580,9 @@ setInterval(() => {
     active.forEach(p => stepPlayer(p, now, t, dt, active));
     separate(active);
     updateBombs(now, dt, active);
-    if (now >= roundEnd || (active.length && active.every(p => p.finished))) endRound();
+    // Guardians never finish, so only check runners
+    const runners = active.filter(p => !p.guardian);
+    if (now >= roundEnd || (runners.length && runners.every(p => p.finished))) endRound();
   } else if (phase === 'results' && now >= resultsUntil) {
     phase = 'lobby';
   }
@@ -548,6 +606,7 @@ setInterval(() => {
       sh: now < p.shieldUntil,
       pu: now < p.punchUntil,
       gateIndex: p.gateIndex, finished: p.finished, spectating: p.spectating,
+      guardian: !!p.guardian, // 🛡️ needed by game.js
     })),
   });
 }, TICK);
