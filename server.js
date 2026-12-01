@@ -48,7 +48,7 @@ const SWIM_SPEED = 4.5, SWIM_JUMP = 7;
 const BOUNCE_V = 17, BOUNCE_FWD = 13;
 const TILE_SHAKE = 700, TILE_GONE = 3500;
 const TICK = 1000 / 30, ROUND_TIME = 120, MIN_PLAYERS = 2; // use 1 to test alone
-const MAX_PLAYERS = 16;
+const MAX_PLAYERS = 30;
 const T0 = Date.now();
 
 // ---------- Skills ----------
@@ -77,6 +77,9 @@ const FRIENDLY_PUNCH = true; // solo race: punches and bombs hit everyone
 const PLAYER_COLORS = [
   0xff4d4d, 0x4d79ff, 0x2ecc71, 0xff9f1a, 0xb84dff, 0x00d2d3, 0xff6bcb, 0x8bc34a,
   0x795548, 0x1abc9c, 0xe84393, 0x3742fa, 0xffffff, 0x2f3542, 0xa4b0be, 0xff7f50,
+  // 14 extra for 30 players
+  0x800000, 0x000080, 0x006400, 0xff1493, 0x7fffd4, 0xdda0dd, 0x9acd32, 0xcd853f,
+  0x4b0082, 0x40e0d0, 0xf08080, 0x556b2f, 0xc0c0c0, 0x8b008b,
 ];
 const GUARDIAN_COLOR = 0xffd700;
 
